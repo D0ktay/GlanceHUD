@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The Windows shell: HUD window, global hotkeys, GDI screen capture, tray icon, calibration overlay.
+       EnableWindowsTargeting lets it compile on macOS/Linux too (it only runs on Windows). -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <!-- WPF and WinForms share type names (Application, Point, Size, …); every file imports what it uses. -->
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>GlanceHUD</AssemblyName>
+    <RootNamespace>GlanceHUD</RootNamespace>
+    <StartupObject>GlanceHUD.Program</StartupObject>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- WFO0003 asks WinForms apps to set DPI mode in code instead of the manifest. This is a WPF app that only
+         borrows WinForms for the tray icon; WPF reads its DPI awareness from the manifest. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <ApplicationIcon>Assets\GlanceHUD.ico</ApplicationIcon>
+    <!-- Single-file publish: WPF's native DLLs go inside the exe and are unpacked on first start. -->
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The same icon, for the tray at runtime. -->
+    <EmbeddedResource Include="Assets\GlanceHUD.ico" LogicalName="GlanceHUD.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GlanceCore\GlanceCore.csproj" />
+  </ItemGroup>
+
+</Project>
