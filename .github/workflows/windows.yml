@@ -1,0 +1,129 @@
+name: Windows
+
+on:
+  push:
+    # Branches are covered by the pull_request trigger; without this every push to a PR would build twice.
+    branches: [main]
+    paths:
+      - 'windows/**'
+      - 'windows-kurulum/**'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths:
+      - 'windows/**'
+      - 'windows-kurulum/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore
+        run: dotnet restore GlanceHUD.sln -r win-x64
+
+      - name: Test
+        run: dotnet test tests/GlanceCore.Tests -c Release --logger "console;verbosity=normal"
+
+      - name: Publish
+        run: dotnet publish src/GlanceHUD -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o build
+
+      - name: Snapshot
+        # Renders the sample HUD offscreen (no window, no hotkeys) so the look can be checked from the artifact.
+        # Informational: it does not fail the build if the runner cannot render WPF.
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath build\GlanceHUD.exe -ArgumentList '--snapshot', "$PWD\build\hud.png" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:LOCALAPPDATA\GlanceHUD\glancehud.log" -ErrorAction SilentlyContinue; exit 1 }
+
+      - name: Self-test
+        # Runs the Windows-only parts against the runner's real desktop: window styles, capture exclusion,
+        # focus, hotkeys, screen capture, Credential Manager, tray icon. No API request is made.
+        shell: pwsh
+        env:
+          GLANCE_SELFTEST_EXPECT_KEY: selftest-key-123
+        run: |
+          cmdkey /generic:GlanceHUD /user:anthropic-api-key /pass:selftest-key-123 | Out-Null
+          $p = Start-Process -FilePath build\GlanceHUD.exe -ArgumentList '--selftest', "$PWD\build\selftest.txt" -Wait -PassThru
+          cmdkey /delete:GlanceHUD | Out-Null
+          Get-Content build\selftest.txt -Encoding utf8 -ErrorAction SilentlyContinue
+          Get-Content "$env:LOCALAPPDATA\GlanceHUD\glancehud.log" -ErrorAction SilentlyContinue
+          exit $p.ExitCode
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: GlanceHUD-win-x64
+          path: |
+            windows/build/GlanceHUD.exe
+            windows/build/hud.png
+            windows/build/selftest*
+          if-no-files-found: error
+
+  install:
+    # Runs the setup script the way a person (or Claude) would on a fresh Windows: Windows PowerShell 5.1,
+    # no preinstalled SDK used (-OwnSdk), then checks what it left behind and uninstalls again.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kur.ps1 -OwnSdk -ApiKey selftest-key-123
+
+      - name: Check the installation
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = "$env:LOCALAPPDATA\Programs\GlanceHUD\GlanceHUD.exe"
+          if (-not (Test-Path $exe)) { throw "exe missing: $exe" }
+          foreach ($folder in 'Programs', 'Startup') {
+            $link = Join-Path ([Environment]::GetFolderPath($folder)) 'GlanceHUD.lnk'
+            if (-not (Test-Path $link)) { throw "shortcut missing: $link" }
+          }
+          if (-not (Get-Process -Name GlanceHUD -ErrorAction SilentlyContinue)) { throw 'GlanceHUD is not running' }
+          cmdkey /list:GlanceHUD
+          Add-Type -Namespace Ci -Name Cred -MemberDefinition '[DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr credential);'
+          $credential = [IntPtr]::Zero
+          if (-not [Ci.Cred]::CredRead('GlanceHUD', 1, 0, [ref]$credential)) { throw 'API key not stored' }
+          if (Test-Path "$env:LOCALAPPDATA\GlanceHUD\kurulum\dotnet-sdk") { throw 'temporary SDK was not removed' }
+          Get-Content "$env:LOCALAPPDATA\GlanceHUD\kurulum-oz-test.txt" -Encoding UTF8
+          Get-Content "$env:LOCALAPPDATA\GlanceHUD\glancehud.log" -ErrorAction SilentlyContinue
+
+      - name: Install again over the running app
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kur.ps1 -NoAutostart -NoSelfTest
+
+      - name: Uninstall
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kaldir.ps1 -RemoveKey -RemoveSettings
+
+      - name: Check the uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Get-Process -Name GlanceHUD -ErrorAction SilentlyContinue) { throw 'GlanceHUD is still running' }
+          foreach ($path in "$env:LOCALAPPDATA\Programs\GlanceHUD", "$env:LOCALAPPDATA\GlanceHUD", "$env:APPDATA\GlanceHUD",
+              (Join-Path ([Environment]::GetFolderPath('Programs')) 'GlanceHUD.lnk'),
+              (Join-Path ([Environment]::GetFolderPath('Startup')) 'GlanceHUD.lnk')) {
+            if (Test-Path $path) { throw "left behind: $path" }
+          }
+          Add-Type -Namespace Ci -Name Cred -MemberDefinition '[DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr credential);'
+          $credential = [IntPtr]::Zero
+          if ([Ci.Cred]::CredRead('GlanceHUD', 1, 0, [ref]$credential)) { throw 'API key still stored' }

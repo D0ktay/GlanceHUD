@@ -14,6 +14,8 @@ Nothing appears on screen by itself, errors included. Pressing ⌃I clears the t
 
 The interface text and the default prompt are in Turkish. The answer comes back in the language of the prompt, so set `prompt` in the settings file to use another language.
 
+There is also a Windows version: see [windows/README.md](windows/README.md), or [windows-kurulum/README.md](windows-kurulum/README.md) for a one-command install. The rest of this page is about macOS.
+
 ## Install
 
 Requires macOS 14 or later and a Swift 6 toolchain (Xcode 16 or the matching command line tools).

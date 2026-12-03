@@ -1,0 +1,15 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <Deterministic>true</Deterministic>
+    <!-- Symbols inside the assemblies, so the published folder holds just the exe. -->
+    <DebugType>embedded</DebugType>
+    <Company>GlanceHUD</Company>
+    <Product>GlanceHUD</Product>
+    <Version>1.0.0</Version>
+    <SatelliteResourceLanguages>tr;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+</Project>
