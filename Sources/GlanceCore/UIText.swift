@@ -29,20 +29,27 @@ public enum UIText {
     public static let regionCleared = "Artık ekranın tamamı yakalanıyor."
     public static let regionFailed = "Bölge kaydedilemedi."
 
-    public static let missingAPIKey = """
-        API anahtarı bulunamadı. Anahtar Zinciri'ne eklemek için Terminal'de:
-        security add-generic-password -s GlanceHUD -a anthropic-api-key -w
-        (ya da ayar dosyasına "apiKey" alanını yazın)
+    /// Names the active provider, its Keychain account and its config-file field.
+    public static func missingAPIKey(_ provider: Provider) -> String {
         """
+        \(provider.displayName) API anahtarı bulunamadı. Anahtar Zinciri'ne eklemek için Terminal'de:
+        security add-generic-password -s \(APIKeySource.keychainService) -a \(provider.keychainAccount) -w
+        (ya da ayar dosyasına "\(provider.configKeyField)" alanını yazın)
+        """
+    }
+
+    public static func busy(_ provider: Provider) -> String {
+        "\(provider.displayName) şu an çok yoğun. Biraz sonra yeniden deneyin."
+    }
 
     public static let screenPermissionDenied = """
         Ekran kaydı izni yok. Sistem Ayarları > Gizlilik ve Güvenlik > \
         Ekran ve Sistem Ses Kaydı bölümünden GlanceHUD'a izin verin, sonra uygulamayı yeniden açın.
         """
 
-    public static func refused(category: String?) -> String {
+    public static func refused(category: String?, provider: Provider) -> String {
         let detail = category.map { " (kategori: \($0))" } ?? ""
-        return "Claude bu isteği yanıtlamadı; güvenlik denetimi takıldı\(detail). Farklı bir ekranla ya da istemle deneyin."
+        return "\(provider.displayName) bu isteği yanıtlamadı; güvenlik denetimi takıldı\(detail). Farklı bir ekranla ya da istemle deneyin."
     }
 
     public static let configWarningShort = "Ayar dosyası hatalı"

@@ -9,8 +9,14 @@ namespace GlanceCore;
 /// </summary>
 public sealed record AppConfig
 {
-    public string Model { get; init; } = "claude-opus-5-5";
-    /// <summary><c>output_config.effort</c>; an empty string leaves it out of the request.</summary>
+    /// <summary>Which API answers. Unknown values in the file fall back to Claude.</summary>
+    public Provider Provider { get; init; } = Provider.Claude;
+    /// <summary>Follows <see cref="Provider"/>: empty, or another provider's model, becomes the provider's default (see <see cref="Sanitized"/>).</summary>
+    public string Model { get; init; } = Provider.Claude.DefaultModel();
+    /// <summary>
+    /// One scale (<c>low</c> … <c>max</c>) for every provider; each maps it to what its model accepts.
+    /// An empty string leaves it out of the request.
+    /// </summary>
     public string Effort { get; init; } = "low";
     public int MaxTokens { get; init; } = 16_000;
     public string Prompt { get; init; } = DefaultPrompt;
@@ -38,8 +44,13 @@ public sealed record AppConfig
     /// Set by the calibration overlay, not meant to be hand-edited.
     /// </summary>
     public CaptureRect? CaptureRect { get; init; }
-    /// <summary>Last-resort key source; the environment and Credential Manager are checked first.</summary>
+    /// <summary>
+    /// Last-resort key sources, one per provider so a key never goes to the wrong company; the environment and
+    /// Credential Manager are checked first. <see cref="ApiKey"/> is Claude's.
+    /// </summary>
     public string? ApiKey { get; init; }
+    public string? OpenAIApiKey { get; init; }
+    public string? GeminiApiKey { get; init; }
 
     public const string DefaultPrompt =
         "Bu ekran görüntüsüne bak. Ekranda üzerinde çalıştığım asıl soruyu ya da işi bul ve en yararlı yanıtı kısa ve net ver.";
@@ -81,6 +92,7 @@ public sealed record AppConfig
         var d = Default;
         var config = new AppConfig
         {
+            Provider = ProviderInfo.Parse(ReadString(root, "provider")) ?? d.Provider,
             Model = ReadString(root, "model") ?? d.Model,
             Effort = ReadString(root, "effort") ?? d.Effort,
             MaxTokens = ReadInt(root, "maxTokens") ?? d.MaxTokens,
@@ -98,13 +110,18 @@ public sealed record AppConfig
             HudOnLeft = ReadBool(root, "hudOnLeft") ?? d.HudOnLeft,
             CaptureRect = ReadCaptureRect(root),
             ApiKey = ReadString(root, "apiKey"),
+            OpenAIApiKey = ReadString(root, "openaiApiKey"),
+            GeminiApiKey = ReadString(root, "geminiApiKey"),
         };
         return config.Sanitized();
     }
 
     public static AppConfig Decode(string json) => Decode(System.Text.Encoding.UTF8.GetBytes(json));
 
-    /// <summary>Clamps numbers into safe ranges and restores defaults for blank or unknown strings.</summary>
+    /// <summary>
+    /// Clamps numbers into safe ranges, restores defaults for blank or unknown strings, and makes the model follow
+    /// the provider.
+    /// </summary>
     public AppConfig Sanitized()
     {
         var d = Default;
@@ -121,7 +138,7 @@ public sealed record AppConfig
 
         return this with
         {
-            Model = Model.Trim().Length == 0 ? d.Model : Model.Trim(),
+            Model = Provider.ResolvedModel(Model),
             Effort = effort.Length == 0 || AllowedEfforts.Contains(effort) ? effort : d.Effort,
             Prompt = Prompt.Trim().Length == 0 ? d.Prompt : Prompt,
             MaxTokens = Math.Clamp(MaxTokens, 1_024, 128_000),
@@ -142,6 +159,7 @@ public sealed record AppConfig
     {
         var obj = new JsonObject
         {
+            ["provider"] = Provider.Id(),
             ["model"] = Model,
             ["effort"] = Effort,
             ["maxTokens"] = MaxTokens,
@@ -160,6 +178,8 @@ public sealed record AppConfig
         };
         if (CaptureRect is { } rect) obj["captureRect"] = CaptureRectJson(rect);
         if (ApiKey is not null) obj["apiKey"] = ApiKey;
+        if (OpenAIApiKey is not null) obj["openaiApiKey"] = OpenAIApiKey;
+        if (GeminiApiKey is not null) obj["geminiApiKey"] = GeminiApiKey;
         return obj;
     }
 

@@ -7,8 +7,13 @@
     Depoda hazır exe yoktur: betik kaynak koddan derler. .NET 10 SDK yoksa geçici olarak indirir,
     derleme bitince siler. Yeniden çalıştırmak güvenlidir; eski kurulumun üzerine yazar.
 
+.PARAMETER Provider
+    Yanıtı hangi hizmetin vereceği: claude (Anthropic), openai (ChatGPT) ya da gemini (Google).
+    Verilirse ayar dosyasına yazılır. Verilmezse ayar dosyasındaki seçim kalır (dosya yoksa claude).
+
 .PARAMETER ApiKey
-    Anthropic API anahtarı. Verilirse Windows Kimlik Bilgileri Yöneticisi'ne kaydedilir.
+    Geçerli sağlayıcının API anahtarı. Verilirse Windows Kimlik Bilgileri Yöneticisi'ne, o sağlayıcının
+    kaydına (GlanceHUD, GlanceHUD-OpenAI ya da GlanceHUD-Gemini) kaydedilir.
     Verilmezse ve kayıtlı anahtar yoksa, betik bir kişi tarafından açılmışsa anahtarı sorar.
 
 .PARAMETER NoAutostart
@@ -28,9 +33,14 @@
 
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kur.ps1
+
+.EXAMPLE
+    powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kur.ps1 -Provider gemini
 #>
 [CmdletBinding()]
 param(
+    [ValidateSet('claude', 'openai', 'gemini')]
+    [string]$Provider,
     [string]$ApiKey,
     [switch]$NoAutostart,
     [switch]$NoStart,
@@ -53,8 +63,16 @@ $WorkDir = Join-Path $DataDir 'kurulum'
 $SdkDir = Join-Path $WorkDir 'dotnet-sdk'
 $StartMenuLink = Join-Path ([Environment]::GetFolderPath('Programs')) 'GlanceHUD.lnk'
 $StartupLink = Join-Path ([Environment]::GetFolderPath('Startup')) 'GlanceHUD.lnk'
-$CredentialTarget = 'GlanceHUD'
-$CredentialUser = 'anthropic-api-key'
+$SettingsFile = Join-Path $env:APPDATA 'GlanceHUD\config.json'
+# Her sağlayıcının anahtarı Kimlik Bilgileri Yöneticisi'nde ayrı bir kayıtta durur. Uygulama da aynı adlara bakar
+# (windows/src/GlanceCore/Provider.cs); birini değiştirirseniz ötekini de değiştirin.
+$ProviderInfo = @{
+    claude = @{ Name = 'Claude (Anthropic)'; Target = 'GlanceHUD'; User = 'anthropic-api-key'; Variables = @('ANTHROPIC_API_KEY') }
+    openai = @{ Name = 'ChatGPT (OpenAI)'; Target = 'GlanceHUD-OpenAI'; User = 'openai-api-key'; Variables = @('OPENAI_API_KEY') }
+    gemini = @{ Name = 'Gemini (Google)'; Target = 'GlanceHUD-Gemini'; User = 'gemini-api-key'; Variables = @('GEMINI_API_KEY', 'GOOGLE_API_KEY') }
+}
+# ValidateSet büyük/küçük harfe bakmaz; tablo anahtarları ve uygulama küçük harf bekler.
+if ($Provider) { $Provider = $Provider.ToLowerInvariant() }
 
 $script:Warnings = New-Object System.Collections.Generic.List[string]
 
@@ -207,9 +225,36 @@ function New-Shortcut([string]$LinkPath, [string]$Target) {
     $link.Save()
 }
 
-# Kimlik Bilgileri Yöneticisi'nde "GlanceHUD" kaydı var mı? Uygulamanın kendisi gibi CredRead ile bakar;
+# Ayar dosyasındaki sağlayıcı, uygulamanın kabul ettiği takma adlarla birlikte. Dosya yoksa, okunamazsa ya da
+# değer tanınmıyorsa uygulama gibi claude kabul edilir.
+function Get-ConfiguredProvider {
+    if (-not (Test-Path $SettingsFile)) { return 'claude' }
+    try {
+        $json = Get-Content -Path $SettingsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $property = $json.PSObject.Properties['provider']
+        if ($property -and ($property.Value -is [string])) {
+            $value = $property.Value.Trim().ToLowerInvariant()
+            if (@('claude', 'anthropic') -contains $value) { return 'claude' }
+            if (@('openai', 'chatgpt', 'gpt') -contains $value) { return 'openai' }
+            if (@('gemini', 'google') -contains $value) { return 'gemini' }
+        }
+    }
+    catch { }
+    return 'claude'
+}
+
+# Sağlayıcıyı uygulamanın kendisine yazdırır (GlanceHUD.exe --set-provider); ayar dosyasındaki diğer alanlar
+# olduğu gibi kalır, dosya yoksa oluşturulur.
+function Set-Provider([string]$Name) {
+    $process = Start-Process -FilePath $InstallExe -ArgumentList '--set-provider', $Name -Wait -PassThru
+    if ($process.ExitCode -ne 0) {
+        throw "Sağlayıcı ayar dosyasına yazılamadı (çıkış kodu $($process.ExitCode)). Günlük: $DataDir\glancehud.log"
+    }
+}
+
+# Kimlik Bilgileri Yöneticisi'nde bu adda bir kayıt var mı? Uygulamanın kendisi gibi CredRead ile bakar;
 # cmdkey'in liste çıktısı Windows'un diline ve sürümüne göre değiştiği için ona güvenilmez.
-function Test-StoredKey {
+function Test-StoredKey([string]$Target) {
     if (-not ('GlanceHudSetup.Credentials' -as [type])) {
         Add-Type -Namespace GlanceHudSetup -Name Credentials -MemberDefinition @'
 [DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -221,52 +266,57 @@ public static extern void CredFree(IntPtr buffer);
     }
     $credential = [IntPtr]::Zero
     # 1 = CRED_TYPE_GENERIC
-    if ([GlanceHudSetup.Credentials]::CredRead($CredentialTarget, 1, 0, [ref]$credential)) {
+    if ([GlanceHudSetup.Credentials]::CredRead($Target, 1, 0, [ref]$credential)) {
         [GlanceHudSetup.Credentials]::CredFree($credential)
         return $true
     }
     return $false
 }
 
-function Save-Key([string]$Key) {
+# $Info: $ProviderInfo içindeki bir sağlayıcının kaydı.
+function Save-Key([string]$Key, [hashtable]$Info) {
     $Key = $Key.Trim()
     if (-not $Key) { return $false }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { & cmdkey.exe "/generic:$CredentialTarget" "/user:$CredentialUser" "/pass:$Key" 2>&1 | Out-Null }
+    try { & cmdkey.exe "/generic:$($Info.Target)" "/user:$($Info.User)" "/pass:$Key" 2>&1 | Out-Null }
     finally { $ErrorActionPreference = $previous }
-    return (Test-StoredKey)
+    return (Test-StoredKey $Info.Target)
 }
 
-# Anahtarın nerede olduğunu döndürür: 'kayitli', 'ortam' ya da 'yok'.
-function Resolve-ApiKey {
+# Geçerli sağlayıcının anahtarının nerede olduğunu döndürür: 'kayitli', 'ortam' ya da 'yok'.
+# Yalnızca o sağlayıcının kaydına ve ortam değişkenlerine bakar; anahtar başka bir şirkete gitmez.
+function Resolve-ApiKey([string]$ProviderId) {
+    $info = $ProviderInfo[$ProviderId]
     if ($ApiKey) {
-        if (Save-Key $ApiKey) {
-            Write-Info "API anahtarı Kimlik Bilgileri Yöneticisi'ne kaydedildi."
+        if (Save-Key $ApiKey $info) {
+            Write-Info "$($info.Name) API anahtarı Kimlik Bilgileri Yöneticisi'ne kaydedildi ($($info.Target))."
             return 'kayitli'
         }
         Add-Warning "API anahtarı kaydedilemedi."
     }
-    if (Test-StoredKey) {
-        Write-Info "API anahtarı Kimlik Bilgileri Yöneticisi'nde zaten kayıtlı."
+    if (Test-StoredKey $info.Target) {
+        Write-Info "$($info.Name) API anahtarı Kimlik Bilgileri Yöneticisi'nde zaten kayıtlı ($($info.Target))."
         return 'kayitli'
     }
-    foreach ($scope in 'User', 'Machine') {
-        if ([Environment]::GetEnvironmentVariable('ANTHROPIC_API_KEY', $scope)) {
-            Write-Info "API anahtarı ANTHROPIC_API_KEY ortam değişkeninden okunacak."
-            return 'ortam'
+    foreach ($variable in $info.Variables) {
+        foreach ($scope in 'User', 'Machine') {
+            if ([Environment]::GetEnvironmentVariable($variable, $scope)) {
+                Write-Info "API anahtarı $variable ortam değişkeninden okunacak."
+                return 'ortam'
+            }
         }
     }
     $canAsk = [Environment]::UserInteractive
     try { if ([Console]::IsInputRedirected) { $canAsk = $false } } catch { $canAsk = $false }
     if ($canAsk) {
-        Write-Host "   Anthropic API anahtarını yapıştırıp Enter'a basın (yazdıklarınız görünmez)."
+        Write-Host "   $($info.Name) API anahtarını yapıştırıp Enter'a basın (yazdıklarınız görünmez)."
         $secure = Read-Host "   Anahtar (şimdilik atlamak için boş bırakın)" -AsSecureString
         $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
         try { $typed = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($pointer) }
         finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($pointer) }
-        if ($typed -and (Save-Key $typed)) {
-            Write-Info "API anahtarı Kimlik Bilgileri Yöneticisi'ne kaydedildi."
+        if ($typed -and (Save-Key $typed $info)) {
+            Write-Info "$($info.Name) API anahtarı Kimlik Bilgileri Yöneticisi'ne kaydedildi ($($info.Target))."
             return 'kayitli'
         }
     }
@@ -323,9 +373,17 @@ try {
     if (-not $KeepSdk) { Remove-OwnSdk }
     $publishDir = Join-Path $WorkDir 'publish'
     if (Test-Path $publishDir) { Remove-Item $publishDir -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($Provider) {
+        Set-Provider $Provider
+        Write-Info "Sağlayıcı ayar dosyasına yazıldı: $Provider"
+    }
 
     Write-Step "4/6 API anahtarı"
-    $keyState = Resolve-ApiKey
+    if ($Provider) { $activeProvider = $Provider }
+    else { $activeProvider = Get-ConfiguredProvider }
+    $activeInfo = $ProviderInfo[$activeProvider]
+    Write-Info "Sağlayıcı: $($activeInfo.Name)"
+    $keyState = Resolve-ApiKey $activeProvider
 
     Write-Step "5/6 Öz-test"
     $selfTestPassed = $null
@@ -345,10 +403,11 @@ try {
     Write-Host "   KURULDU: $InstallExe"
     if ($selfTestPassed -eq $true) { Write-Host "   ÖZ-TEST: geçti" }
     elseif ($selfTestPassed -eq $false) { Write-Host "   ÖZ-TEST: BAŞARISIZ (yukarıdaki satırlara bakın)" }
+    Write-Host "   SAĞLAYICI: $($activeInfo.Name)"
     if ($keyState -eq 'yok') {
-        Write-Host "   EKSİK: API anahtarı kayıtlı değil. Uygulama anahtar olmadan yanıt veremez."
+        Write-Host "   EKSİK: $($activeInfo.Name) API anahtarı kayıtlı değil. Uygulama anahtar olmadan yanıt veremez."
         Write-Host "          Kullanıcı kendi Komut İstemi'nde şunu çalıştırmalı (anahtarı sorar, ekranda göstermez):"
-        Write-Host "          cmdkey /generic:GlanceHUD /user:anthropic-api-key /pass"
+        Write-Host "          cmdkey /generic:$($activeInfo.Target) /user:$($activeInfo.User) /pass"
     }
     else { Write-Host "   API ANAHTARI: hazır" }
     foreach ($warning in $script:Warnings) { Write-Host "   UYARI: $warning" }

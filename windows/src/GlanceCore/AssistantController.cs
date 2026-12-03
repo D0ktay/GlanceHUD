@@ -49,7 +49,7 @@ public sealed record HudContent(HudPhase Phase, string Body, string Footer)
 /// <summary>
 /// Owns the HUD state: what text is held in memory, whether the window is up, and the auto-hide timer.
 /// <list type="bullet">
-/// <item><see cref="Trigger"/> hides whatever is on screen, captures the screen and streams Claude's answer into
+/// <item><see cref="Trigger"/> hides whatever is on screen, captures the screen and streams the provider's answer into
 /// memory. By default nothing appears by itself, not even errors: the user calls the HUD up with Ctrl+,. With
 /// <c>autoShow</c> the HUD appears with the first words of the answer (or with an error) and auto-hides when done.</item>
 /// <item><see cref="ToggleVisibility"/> only shows or hides the window; it never starts a request or clears the
@@ -128,7 +128,8 @@ public sealed class AssistantController
         {
             _isRequestRunning = false;
             _revealsWhenAnswerStarts = false;
-            Update(new HudContent(HudPhase.Failed, new GlanceError.MissingApiKey().UserMessage, UIText.FooterFailed));
+            Update(new HudContent(HudPhase.Failed, new GlanceError.MissingApiKey().UserMessage(current.Config.Provider),
+                UIText.FooterFailed));
             if (current.Config.AutoShow)
             {
                 Show();
@@ -202,7 +203,7 @@ public sealed class AssistantController
                 }
             }
             if (id != _generation) return;
-            Finish(accumulator.Outcome, accumulator.Model ?? config.Model);
+            Finish(accumulator.Outcome, accumulator.Model ?? config.Model, config.Provider);
         }
         catch (Exception error)
         {
@@ -211,7 +212,7 @@ public sealed class AssistantController
             var message = error switch
             {
                 OperationCanceledException => UIText.Incomplete,
-                GlanceException glance => glance.Error.UserMessage,
+                GlanceException glance => glance.Error.UserMessage(config.Provider),
                 _ => error.Message,
             };
             // Keep whatever text already arrived, as the incomplete-stream path does.
@@ -225,7 +226,7 @@ public sealed class AssistantController
         }
     }
 
-    private void Finish(StreamOutcome outcome, string model)
+    private void Finish(StreamOutcome outcome, string model, Provider provider)
     {
         switch (outcome)
         {
@@ -235,10 +236,10 @@ public sealed class AssistantController
                 Update(new HudContent(HudPhase.Done, body, UIText.FooterDone(model)));
                 break;
             case StreamOutcome.Refused refused:
-                Update(new HudContent(HudPhase.Failed, UIText.Refused(refused.Category), UIText.FooterFailed));
+                Update(new HudContent(HudPhase.Failed, UIText.Refused(refused.Category, provider), UIText.FooterFailed));
                 break;
             case StreamOutcome.Failed failed:
-                Update(new HudContent(HudPhase.Failed, Join(failed.PartialText, failed.Error.UserMessage),
+                Update(new HudContent(HudPhase.Failed, Join(failed.PartialText, failed.Error.UserMessage(provider)),
                     UIText.FooterFailed));
                 break;
             case StreamOutcome.Incomplete incomplete:

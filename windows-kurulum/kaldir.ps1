@@ -7,7 +7,8 @@
     API anahtarı ve ayar dosyası, istenmedikçe yerinde kalır.
 
 .PARAMETER RemoveKey
-    Kimlik Bilgileri Yöneticisi'ndeki API anahtarını da siler.
+    Kimlik Bilgileri Yöneticisi'ndeki API anahtarlarını da siler (üç sağlayıcınınkini de: GlanceHUD,
+    GlanceHUD-OpenAI, GlanceHUD-Gemini).
 
 .PARAMETER RemoveSettings
     Ayar dosyasını (%APPDATA%\GlanceHUD) ve günlükleri (%LOCALAPPDATA%\GlanceHUD) de siler.
@@ -51,11 +52,16 @@ try {
     if ($RemoveKey) {
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        try { & cmdkey.exe '/delete:GlanceHUD' 2>&1 | Out-Null }
+        try {
+            # Olmayan bir kaydı silmeye çalışmak yalnızca bir hata satırı yazar; o da yutulur.
+            foreach ($target in 'GlanceHUD', 'GlanceHUD-OpenAI', 'GlanceHUD-Gemini') {
+                & cmdkey.exe "/delete:$target" 2>&1 | Out-Null
+            }
+        }
         finally { $ErrorActionPreference = $previous }
-        Write-Host "API anahtarı Kimlik Bilgileri Yöneticisi'nden silindi."
+        Write-Host "API anahtarları Kimlik Bilgileri Yöneticisi'nden silindi."
     }
-    else { Write-Host "API anahtarı yerinde bırakıldı (silmek için -RemoveKey)." }
+    else { Write-Host "API anahtarları yerinde bırakıldı (silmek için -RemoveKey)." }
 
     if ($RemoveSettings) {
         foreach ($directory in $SettingsDir, $DataDir) {

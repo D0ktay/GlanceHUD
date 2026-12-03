@@ -3,8 +3,12 @@ import Foundation
 /// User-editable settings, stored as JSON in Application Support.
 /// Every field is optional in the file; missing, mistyped or out-of-range values fall back to defaults.
 public struct AppConfig: Codable, Equatable, Sendable {
+    /// Which API answers. Unknown values in the file fall back to Claude.
+    public var provider: Provider
+    /// Follows `provider`: empty, or another provider's model, becomes the provider's default (see `sanitized`).
     public var model: String
-    /// `output_config.effort`; an empty string leaves it out of the request.
+    /// One scale (`low` … `max`) for every provider; each maps it to what its model accepts.
+    /// An empty string leaves it out of the request.
     public var effort: String
     public var maxTokens: Int
     public var prompt: String
@@ -24,11 +28,16 @@ public struct AppConfig: Codable, Equatable, Sendable {
     /// Draw the dark rounded box and footer line; off by default, showing only the answer text.
     public var showBox: Bool
     public var showMenuBarIcon: Bool
+    /// Show the text in the bottom-left corner instead of the bottom-right. Flipped with ⌃⌥→.
+    public var hudOnLeft: Bool
     /// Capture only this sub-region of the main display instead of the whole screen; nil = whole screen.
     /// Set by the calibration overlay, not meant to be hand-edited.
     public var captureRect: CaptureRect?
-    /// Last-resort key source; the environment and the Keychain are checked first.
+    /// Last-resort key sources, one per provider so a key never goes to the wrong company; the environment and
+    /// the Keychain are checked first. `apiKey` is Claude's.
     public var apiKey: String?
+    public var openaiApiKey: String?
+    public var geminiApiKey: String?
 
     public static let defaultPrompt =
         "Bu ekran görüntüsüne bak. Ekranda üzerinde çalıştığım asıl soruyu ya da işi bul ve en yararlı yanıtı kısa ve net ver."
@@ -50,7 +59,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
     public static let allowedEfforts: Set<String> = ["low", "medium", "high", "xhigh", "max"]
 
     public static let `default` = AppConfig(
-        model: "claude-opus-5-5",
+        provider: .claude,
+        model: Provider.claude.defaultModel,
         effort: "low",
         maxTokens: 16_000,
         prompt: defaultPrompt,
@@ -64,16 +74,18 @@ public struct AppConfig: Codable, Equatable, Sendable {
         textOpacity: 0.7,
         showBox: false,
         showMenuBarIcon: true,
+        hudOnLeft: false,
         captureRect: nil,
         apiKey: nil
     )
 
     public init(
-        model: String, effort: String, maxTokens: Int, prompt: String, autoShow: Bool, autoHideSeconds: Double,
+        provider: Provider = .claude, model: String, effort: String, maxTokens: Int, prompt: String, autoShow: Bool, autoHideSeconds: Double,
         maxImageLongEdge: Int, jpegQuality: Double, hudWidth: Double, fontSize: Double,
-        textGray: Double, textOpacity: Double, showBox: Bool, showMenuBarIcon: Bool,
-        captureRect: CaptureRect?, apiKey: String?
+        textGray: Double, textOpacity: Double, showBox: Bool, showMenuBarIcon: Bool, hudOnLeft: Bool = false,
+        captureRect: CaptureRect?, apiKey: String?, openaiApiKey: String? = nil, geminiApiKey: String? = nil
     ) {
+        self.provider = provider
         self.model = model
         self.effort = effort
         self.maxTokens = maxTokens
@@ -88,8 +100,11 @@ public struct AppConfig: Codable, Equatable, Sendable {
         self.textOpacity = textOpacity
         self.showBox = showBox
         self.showMenuBarIcon = showMenuBarIcon
+        self.hudOnLeft = hudOnLeft
         self.captureRect = captureRect
         self.apiKey = apiKey
+        self.openaiApiKey = openaiApiKey
+        self.geminiApiKey = geminiApiKey
     }
 
     public init(from decoder: any Decoder) throws {
@@ -98,6 +113,8 @@ public struct AppConfig: Codable, Equatable, Sendable {
         func value<T: Decodable>(_ key: CodingKeys, _ defaultValue: T) -> T {
             (try? container.decodeIfPresent(T.self, forKey: key)) ?? defaultValue
         }
+        provider = (try? container.decodeIfPresent(String.self, forKey: .provider)).flatMap(Provider.parse)
+            ?? fallback.provider
         model = value(.model, fallback.model)
         effort = value(.effort, fallback.effort)
         maxTokens = value(.maxTokens, fallback.maxTokens)
@@ -112,16 +129,20 @@ public struct AppConfig: Codable, Equatable, Sendable {
         textOpacity = value(.textOpacity, fallback.textOpacity)
         showBox = value(.showBox, fallback.showBox)
         showMenuBarIcon = value(.showMenuBarIcon, fallback.showMenuBarIcon)
+        hudOnLeft = value(.hudOnLeft, fallback.hudOnLeft)
         captureRect = try? container.decodeIfPresent(CaptureRect.self, forKey: .captureRect)
         apiKey = try? container.decodeIfPresent(String.self, forKey: .apiKey)
+        openaiApiKey = try? container.decodeIfPresent(String.self, forKey: .openaiApiKey)
+        geminiApiKey = try? container.decodeIfPresent(String.self, forKey: .geminiApiKey)
         self = sanitized()
     }
 
-    /// Clamps numbers into safe ranges and restores defaults for blank or unknown strings.
+    /// Clamps numbers into safe ranges, restores defaults for blank or unknown strings, and makes the model
+    /// follow the provider.
     public func sanitized() -> AppConfig {
         let fallback = AppConfig.default
         var copy = self
-        copy.model = model.trimmed.isEmpty ? fallback.model : model.trimmed
+        copy.model = provider.resolvedModel(model)
         let effortValue = effort.trimmed.lowercased()
         copy.effort = effortValue.isEmpty || Self.allowedEfforts.contains(effortValue) ? effortValue : fallback.effort
         copy.prompt = prompt.trimmed.isEmpty ? fallback.prompt : prompt

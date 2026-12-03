@@ -164,7 +164,9 @@ public class ConfigStoreTests
         Assert.Contains("\n  \"autoHideSeconds\"", text.Replace("\r\n", "\n"));
         var keys = JsonNode.Parse(text)!.AsObject().Select(pair => pair.Key).ToList();
         Assert.Equal(keys.OrderBy(key => key, StringComparer.Ordinal).ToList(), keys);
-        Assert.Equal(15, keys.Count);
+        // Every setting except captureRect and the three optional API keys; provider included.
+        Assert.Equal(16, keys.Count);
+        Assert.Contains("provider", keys);
     }
 
     [Fact]
@@ -201,30 +203,34 @@ public class ApiKeySourceTests
     private static Func<string, string?> Env(params (string Key, string Value)[] pairs) =>
         name => pairs.FirstOrDefault(pair => pair.Key == name).Value;
 
+    /// <summary>A credential store holding <paramref name="value"/> under the Claude target only.</summary>
+    private static Func<string, string?> Store(string? value) => target => target == "GlanceHUD" ? value : null;
+
     [Fact]
     public void EnvironmentWinsOverCredentialManagerAndFile()
     {
-        var key = ApiKeySource.Resolve(Env(("ANTHROPIC_API_KEY", " env-key\n")), () => "kc-key", Config("file-key"));
+        var key = ApiKeySource.Resolve(Provider.Claude, Env(("ANTHROPIC_API_KEY", " env-key\n")), Store("kc-key"),
+            Config("file-key"));
         Assert.Equal("env-key", key);
     }
 
     [Fact]
     public void CredentialManagerWinsOverFile()
     {
-        Assert.Equal("kc-key", ApiKeySource.Resolve(Env(), () => "kc-key", Config("file-key")));
+        Assert.Equal("kc-key", ApiKeySource.Resolve(Provider.Claude, Env(), Store("kc-key"), Config("file-key")));
     }
 
     [Fact]
     public void BlankSourcesAreSkipped()
     {
-        var key = ApiKeySource.Resolve(Env(("ANTHROPIC_API_KEY", "  ")), () => "", Config("file-key"));
+        var key = ApiKeySource.Resolve(Provider.Claude, Env(("ANTHROPIC_API_KEY", "  ")), Store(""), Config("file-key"));
         Assert.Equal("file-key", key);
     }
 
     [Fact]
     public void NoKeyAnywhereGivesNull()
     {
-        Assert.Null(ApiKeySource.Resolve(Env(), () => null, Config(null)));
+        Assert.Null(ApiKeySource.Resolve(Provider.Claude, Env(), Store(null), Config(null)));
     }
 
     // Windows-specific: the bytes Credential Manager hands back.

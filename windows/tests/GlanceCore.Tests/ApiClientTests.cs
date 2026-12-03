@@ -4,9 +4,15 @@ using GlanceCore;
 
 namespace GlanceCore.Tests;
 
-/// <summary>Answers every request in-process. The scenario is picked from the <c>x-api-key</c> header.</summary>
+/// <summary>
+/// Answers every request in-process. The scenario is picked from the API key (whichever header the provider uses),
+/// the reply's format from the host.
+/// </summary>
 internal sealed class StubHandler : HttpMessageHandler
 {
+    public static readonly string OpenAIBody = string.Join("\n", OpenAIStreamDecoderTests.Normal) + "\n";
+    public static readonly string GeminiBody = string.Join("\r\n", GeminiStreamDecoderTests.Normal) + "\r\n";
+
     public const string SseBody = """
         event: message_start
         data: {"type":"message_start","message":{"id":"msg_1","type":"message","model":"claude-opus-5-5","content":[]}}
@@ -40,7 +46,9 @@ internal sealed class StubHandler : HttpMessageHandler
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
-        var key = request.Headers.TryGetValues("x-api-key", out var values) ? values.First() : "";
+        var key = Header(request, "x-api-key") ?? Header(request, "x-goog-api-key")
+            ?? Header(request, "authorization")?["Bearer ".Length..] ?? "";
+        var host = request.RequestUri?.Host ?? "";
         if (key is "hang" or "stall")
         {
             var first = """data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}""" + "\n\n";
@@ -53,13 +61,22 @@ internal sealed class StubHandler : HttpMessageHandler
         }
         var (status, body) = key switch
         {
+            "ok" when host.Contains("openai") => (200, OpenAIBody),
+            "ok" when host.Contains("googleapis") => (200, GeminiBody),
             "ok" => (200, SseBody),
+            "bad" when host.Contains("googleapis") =>
+                (400, """{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}"""),
+            "bad" when host.Contains("openai") =>
+                (401, """{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"""),
             "bad" => (401, """{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"""),
             "huge" => (500, new string('x', 200_000)),
             _ => (529, """{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"""),
         };
         return Task.FromResult(new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent(body) });
     }
+
+    private static string? Header(HttpRequestMessage request, string name) =>
+        request.Headers.TryGetValues(name, out var values) ? values.First() : null;
 }
 
 /// <summary>Returns its first chunk, then blocks reads until they are cancelled or the stream is closed.</summary>
@@ -115,15 +132,16 @@ internal sealed class HangingStream(byte[] first, Counter stops) : Stream
     }
 }
 
-public class ClaudeClientTests
+public class ApiClientTests
 {
     private static readonly HttpClient Http = new(new StubHandler());
-    private readonly ClaudeClient _client = new(Http);
+    private readonly ApiClient _client = new(Http);
 
-    private async Task<List<StreamEvent>> Collect(string apiKey, ClaudeClient? client = null)
+    private async Task<List<StreamEvent>> Collect(string apiKey, Provider provider = Provider.Claude)
     {
+        var config = (AppConfig.Default with { Provider = provider }).Sanitized();
         var events = new List<StreamEvent>();
-        await foreach (var e in (client ?? _client).StreamAsync([0xFF, 0xD8], AppConfig.Default, apiKey)) events.Add(e);
+        await foreach (var e in _client.StreamAsync([0xFF, 0xD8], config, apiKey)) events.Add(e);
         return events;
     }
 
@@ -133,12 +151,34 @@ public class ClaudeClientTests
         var events = await Collect("ok");
         Assert.Equal(
         [
-            new StreamEvent.MessageStart("claude-opus-5-5"),
+            new StreamEvent.Model("claude-opus-5-5"),
             new StreamEvent.TextDelta("Merhaba"),
             new StreamEvent.TextDelta(" dünya"),
-            new StreamEvent.MessageDelta("end_turn", null),
-            new StreamEvent.MessageStop(),
+            Decoding.Normal,
         ], events);
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task EachProviderIsAskedInItsOwnFormat()
+    {
+        Assert.Equal(
+            [new StreamEvent.Model("gpt-6.2-astra"), new StreamEvent.TextDelta("Merhaba"), new StreamEvent.TextDelta(" dünya"), Decoding.Normal],
+            await Collect("ok", Provider.OpenAI));
+        // Gemini lines end in CRLF.
+        Assert.Equal(
+            [new StreamEvent.Model("gemini-4-carbon"), new StreamEvent.TextDelta("Merhaba"), new StreamEvent.TextDelta(" dünya"), Decoding.Normal],
+            await Collect("ok", Provider.Gemini));
+    }
+
+    [Fact(Timeout = 60_000)]
+    public async Task EachProvidersErrorBodyIsRead()
+    {
+        var openAI = await Assert.ThrowsAsync<GlanceException>(() => Collect("bad", Provider.OpenAI));
+        Assert.Equal(new GlanceError.Http(401, "invalid_request_error", "Incorrect API key provided."), openAI.Error);
+        Assert.StartsWith("ChatGPT API anahtarı geçersiz (401).", openAI.Message);
+        var gemini = await Assert.ThrowsAsync<GlanceException>(() => Collect("bad", Provider.Gemini));
+        Assert.Equal(new GlanceError.Http(400, "API_KEY_INVALID", "API key not valid. Please pass a valid API key."), gemini.Error);
+        Assert.StartsWith("Gemini API anahtarı geçersiz (400).", gemini.Message);
     }
 
     [Fact(Timeout = 60_000)]
@@ -165,7 +205,7 @@ public class ClaudeClientTests
     [Fact(Timeout = 60_000)]
     public async Task AStalledStreamTimesOut()
     {
-        var client = new ClaudeClient(Http, TimeSpan.FromMilliseconds(200));
+        var client = new ApiClient(Http, TimeSpan.FromMilliseconds(200));
         var events = new List<StreamEvent>();
         var error = await Assert.ThrowsAsync<GlanceException>(async () =>
         {

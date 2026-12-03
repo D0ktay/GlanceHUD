@@ -59,12 +59,13 @@ internal static class KeyboardLayout
 internal static class CredentialStore
 {
     /// <summary>
-    /// The secret of the generic credential "GlanceHUD", as stored by
-    /// <c>cmdkey /generic:GlanceHUD /user:anthropic-api-key /pass</c>; null if there is none.
+    /// The secret of the generic credential <paramref name="target"/> ("GlanceHUD" for Claude, "GlanceHUD-OpenAI",
+    /// "GlanceHUD-Gemini"), as stored by e.g. <c>cmdkey /generic:GlanceHUD /user:anthropic-api-key /pass</c>;
+    /// null if there is none.
     /// </summary>
-    public static string? ReadApiKey()
+    public static string? ReadApiKey(string target)
     {
-        if (!CredRead(ApiKeySource.CredentialTarget, CRED_TYPE_GENERIC, 0, out var pointer))
+        if (!CredRead(target, CRED_TYPE_GENERIC, 0, out var pointer))
         {
             var error = Marshal.GetLastPInvokeError();
             if (error != ERROR_NOT_FOUND) Log.Error($"CredRead failed with error {error}");

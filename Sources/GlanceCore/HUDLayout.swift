@@ -7,13 +7,13 @@ public enum HUDLayout {
     public static let textOnlyPadding: CGFloat = 6
     public static let gap: CGFloat = 8
 
-    /// Bottom-right corner of `visibleFrame` (AppKit coordinates, origin bottom-left), inset by `margin`
-    /// and shrunk if needed so the window never leaves the visible area.
-    public static func frame(size: CGSize, visibleFrame: CGRect, margin: CGFloat = margin) -> CGRect {
+    /// Bottom-right (or, with `left`, bottom-left) corner of `visibleFrame` (AppKit coordinates, origin
+    /// bottom-left), inset by `margin` and shrunk if needed so the window never leaves the visible area.
+    public static func frame(size: CGSize, visibleFrame: CGRect, left: Bool = false, margin: CGFloat = margin) -> CGRect {
         let width = min(size.width, max(visibleFrame.width - 2 * margin, 0))
         let height = min(size.height, max(visibleFrame.height - 2 * margin, 0))
         return CGRect(
-            x: visibleFrame.maxX - margin - width,
+            x: left ? visibleFrame.minX + margin : visibleFrame.maxX - margin - width,
             y: visibleFrame.minY + margin,
             width: width,
             height: height

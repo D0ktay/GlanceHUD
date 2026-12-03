@@ -56,6 +56,9 @@ public sealed class ConfigStore
     /// <summary>Writes only which corner the text sits in, leaving every other key untouched.</summary>
     public void WriteHudOnLeft(bool onLeft) => UpdateKeys(obj => obj["hudOnLeft"] = onLeft);
 
+    /// <summary>Writes only which provider answers, leaving every other key untouched (creates the file if missing).</summary>
+    public void WriteProvider(Provider provider) => UpdateKeys(obj => obj["provider"] = provider.Id());
+
     private void UpdateKeys(Action<JsonObject> change)
     {
         WriteDefaultIfMissing();

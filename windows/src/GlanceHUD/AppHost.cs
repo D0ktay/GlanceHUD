@@ -40,7 +40,7 @@ internal sealed class AppHost : IDisposable
         if (loaded.Warning is { } warning) problems.Add(warning);
 
         var hud = new HudWindow(() => _config);
-        var controller = new AssistantController(new ScreenCapturer(), new ClaudeClient(), hud, new DelayScheduler(),
+        var controller = new AssistantController(new ScreenCapturer(), new ApiClient(), hud, new DelayScheduler(),
             ReloadSettings);
         _hud = hud;
         _controller = controller;
@@ -67,7 +67,7 @@ internal sealed class AppHost : IDisposable
         Register(HotKeySpec.CornerToggle, ToggleCorner);
         Register(HotKeySpec.Quit, Quit);
 
-        if (ReloadSettings().ApiKey is null) problems.Add(UIText.MissingApiKey);
+        if (ReloadSettings().ApiKey is null) problems.Add(UIText.MissingApiKey(_config.Provider));
 
         if (_config.ShowMenuBarIcon)
         {
@@ -109,7 +109,8 @@ internal sealed class AppHost : IDisposable
     {
         var loaded = _store.Load();
         _config = loaded.Config;
-        var key = ApiKeySource.Resolve(Environment.GetEnvironmentVariable, CredentialStore.ReadApiKey, _config);
+        var key = ApiKeySource.Resolve(_config.Provider, Environment.GetEnvironmentVariable, CredentialStore.ReadApiKey,
+            _config);
         return new AssistantController.Settings(_config, key, loaded.Warning);
     }
 

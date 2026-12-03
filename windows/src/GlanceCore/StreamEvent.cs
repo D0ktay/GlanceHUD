@@ -2,126 +2,79 @@ using System.Text.Json;
 
 namespace GlanceCore;
 
-/// <summary>The parts of the Messages API event stream the HUD cares about. Thinking blocks and pings are dropped.</summary>
+/// <summary>
+/// What the HUD needs from any provider's stream. Each provider's <see cref="IStreamDecoder"/> produces these;
+/// reasoning output, pings and bookkeeping events are dropped there.
+/// </summary>
 public abstract record StreamEvent
 {
     private protected StreamEvent() { }
 
-    public sealed record MessageStart(string? Model) : StreamEvent;
-    public sealed record TextDelta(string Text) : StreamEvent;
     /// <summary>
-    /// A server-side fallback took over after a safety decline. Already-received text stays valid:
-    /// the fallback model continues from it.
+    /// The model that is answering. A later one replaces an earlier one (Claude's server-side fallback: text
+    /// already received stays valid, the fallback model continues from it).
     /// </summary>
-    public sealed record Fallback(string? FromModel, string? ToModel) : StreamEvent;
-    public sealed record MessageDelta(string? StopReason, string? RefusalCategory) : StreamEvent;
-    public sealed record MessageStop : StreamEvent;
+    public sealed record Model(string Name) : StreamEvent;
+    public sealed record TextDelta(string Text) : StreamEvent;
+    /// <summary>The provider's terminal signal. A stream that ends without one is incomplete.</summary>
+    public sealed record Finished(StreamFinish Finish) : StreamEvent;
     public sealed record Error(string Type, string Message) : StreamEvent;
 }
 
-public static class SseParser
+public abstract record StreamFinish
 {
-    /// <summary>
-    /// Parses one line of the event stream. Each Anthropic event carries its whole JSON payload on a single
-    /// <c>data:</c> line (the <c>event:</c> line repeats the JSON <c>type</c>), so every other line returns null.
-    /// </summary>
-    public static StreamEvent? EventFromLine(string line)
+    private protected StreamFinish() { }
+
+    public sealed record Normal : StreamFinish;
+    /// <summary>Stopped at the output-token limit.</summary>
+    public sealed record Truncated : StreamFinish;
+    /// <summary>A safety system declined. Partial text must not be shown.</summary>
+    public sealed record Refused(string? Category) : StreamFinish;
+}
+
+/// <summary>
+/// Server-sent events framing shared by all three providers: every event carries its whole JSON payload on one
+/// <c>data:</c> line, so the other lines (<c>event:</c>, comments, blanks) carry nothing the decoders need.
+/// </summary>
+internal static class Sse
+{
+    public static string? Data(string line) =>
+        line.StartsWith("data:", StringComparison.Ordinal) ? line[5..].TrimStart(' ') : null;
+
+    /// <summary>The payload as a JSON object, or null (not a data line, <c>[DONE]</c>, not JSON, not an object).</summary>
+    public static JsonElement? Object(string line)
     {
-        if (!line.StartsWith("data:", StringComparison.Ordinal)) return null;
-        var payload = line[5..].TrimStart(' ');
-        RawEvent raw;
+        if (Data(line) is not { } payload) return null;
         try
         {
-            raw = RawEvent.Parse(payload);
+            using var document = JsonDocument.Parse(payload);
+            return document.RootElement.ValueKind == JsonValueKind.Object ? document.RootElement.Clone() : null;
         }
-        catch (Exception e) when (e is JsonException or InvalidDataException)
+        catch (JsonException)
         {
             return null;
         }
-
-        switch (raw.Type)
-        {
-            case "message_start":
-                return new StreamEvent.MessageStart(raw.MessageModel);
-            case "content_block_start":
-                switch (raw.BlockType)
-                {
-                    case "fallback":
-                        return new StreamEvent.Fallback(raw.BlockFromModel, raw.BlockToModel);
-                    case "text":
-                        return string.IsNullOrEmpty(raw.BlockText) ? null : new StreamEvent.TextDelta(raw.BlockText);
-                    default:
-                        return null;
-                }
-            case "content_block_delta":
-                if (raw.DeltaType != "text_delta" || raw.DeltaText is null) return null;
-                return new StreamEvent.TextDelta(raw.DeltaText);
-            case "message_delta":
-                return new StreamEvent.MessageDelta(raw.DeltaStopReason, raw.DeltaStopCategory ?? raw.StopCategory);
-            case "message_stop":
-                return new StreamEvent.MessageStop();
-            case "error":
-                return new StreamEvent.Error(raw.ErrorType ?? "unknown_error", raw.ErrorMessage ?? "");
-            default:
-                return null;
-        }
     }
+}
 
-    /// <summary>
-    /// The event fields the parser reads. Like the Swift Decodable it mirrors, every known field is checked on
-    /// every event: a field present with the wrong JSON type makes the whole line unreadable (null).
-    /// Unknown fields are ignored; missing or null ones are null.
-    /// </summary>
-    private sealed record RawEvent(
-        string Type,
-        string? MessageModel,
-        string? BlockType, string? BlockText, string? BlockFromModel, string? BlockToModel,
-        string? DeltaType, string? DeltaText, string? DeltaStopReason, string? DeltaStopCategory,
-        string? StopCategory,
-        string? ErrorType, string? ErrorMessage)
-    {
-        public static RawEvent Parse(string json)
-        {
-            using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("not an object");
-            var type = Str(root, "type") ?? throw new InvalidDataException("missing type");
+/// <summary>Lenient readers for the OpenAI and Gemini decoders and error bodies: a missing or wrongly typed field is null.</summary>
+internal static class JsonRead
+{
+    public static string? Str(JsonElement? obj, string name) =>
+        obj is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+            ? v.GetString()
+            : null;
 
-            var message = Obj(root, "message");
-            var block = Obj(root, "content_block");
-            var delta = Obj(root, "delta");
-            var stopDetails = Obj(root, "stop_details");
-            var error = Obj(root, "error");
-            var deltaStopDetails = delta is { } d ? Obj(d, "stop_details") : null;
+    public static JsonElement? Obj(JsonElement? obj, string name) =>
+        obj is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Object
+            ? v
+            : null;
 
-            return new RawEvent(
-                type,
-                message is { } m ? Str(m, "model") : null,
-                block is { } b1 ? Str(b1, "type") : null,
-                block is { } b2 ? Str(b2, "text") : null,
-                block is { } b3 && Obj(b3, "from") is { } from ? Str(from, "model") : null,
-                block is { } b4 && Obj(b4, "to") is { } to ? Str(to, "model") : null,
-                delta is { } d1 ? Str(d1, "type") : null,
-                delta is { } d2 ? Str(d2, "text") : null,
-                delta is { } d3 ? Str(d3, "stop_reason") : null,
-                deltaStopDetails is { } ds ? Str(ds, "category") : null,
-                stopDetails is { } sd ? Str(sd, "category") : null,
-                error is { } e1 ? Str(e1, "type") : null,
-                error is { } e2 ? Str(e2, "message") : null);
-        }
+    public static IEnumerable<JsonElement> Objs(JsonElement? obj, string name) =>
+        obj is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
+            ? v.EnumerateArray().Where(item => item.ValueKind == JsonValueKind.Object).ToList()
+            : [];
 
-        private static JsonElement? Obj(JsonElement parent, string name)
-        {
-            if (!parent.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
-            if (value.ValueKind != JsonValueKind.Object) throw new InvalidDataException($"{name} is not an object");
-            return value;
-        }
-
-        private static string? Str(JsonElement parent, string name)
-        {
-            if (!parent.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
-            if (value.ValueKind != JsonValueKind.String) throw new InvalidDataException($"{name} is not a string");
-            return value.GetString();
-        }
-    }
+    public static bool IsTrue(JsonElement? obj, string name) =>
+        obj is { ValueKind: JsonValueKind.Object } o && o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
 }

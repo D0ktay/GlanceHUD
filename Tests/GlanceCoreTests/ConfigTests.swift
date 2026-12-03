@@ -127,25 +127,30 @@ import Testing
         return config
     }
 
+    private func keychain(_ value: String?) -> (String) -> String? {
+        { account in account == "anthropic-api-key" ? value : nil }
+    }
+
     @Test func environmentWinsOverKeychainAndFile() {
-        let key = APIKeySource.resolve(environment: ["ANTHROPIC_API_KEY": " env-key\n"], keychain: { "kc-key" },
-                                       config: config(apiKey: "file-key"))
+        let key = APIKeySource.resolve(for: .claude, environment: ["ANTHROPIC_API_KEY": " env-key\n"],
+                                       keychain: keychain("kc-key"), config: config(apiKey: "file-key"))
         #expect(key == "env-key")
     }
 
     @Test func keychainWinsOverFile() {
-        let key = APIKeySource.resolve(environment: [:], keychain: { "kc-key" }, config: config(apiKey: "file-key"))
+        let key = APIKeySource.resolve(for: .claude, environment: [:], keychain: keychain("kc-key"),
+                                       config: config(apiKey: "file-key"))
         #expect(key == "kc-key")
     }
 
     @Test func blankSourcesAreSkipped() {
-        let key = APIKeySource.resolve(environment: ["ANTHROPIC_API_KEY": "  "], keychain: { "" },
+        let key = APIKeySource.resolve(for: .claude, environment: ["ANTHROPIC_API_KEY": "  "], keychain: keychain(""),
                                        config: config(apiKey: "file-key"))
         #expect(key == "file-key")
     }
 
     @Test func noKeyAnywhereGivesNil() {
-        #expect(APIKeySource.resolve(environment: [:], keychain: { nil }, config: config(apiKey: nil)) == nil)
+        #expect(APIKeySource.resolve(for: .claude, environment: [:], keychain: keychain(nil), config: config(apiKey: nil)) == nil)
     }
 }
 

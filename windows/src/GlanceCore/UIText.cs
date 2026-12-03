@@ -35,18 +35,26 @@ public static class UIText
     public const string RegionFailed = "Bölge kaydedilemedi.";
 
     /// <summary>
-    /// Windows counterpart of the Keychain instructions: a generic credential in Credential Manager.
-    /// <c>cmdkey ... /pass</c> without a value asks for the key, so it never lands in the shell history.
+    /// Windows counterpart of the Keychain instructions: a generic credential in Credential Manager, under the
+    /// active provider's target. <c>cmdkey ... /pass</c> without a value asks for the key, so it never lands in
+    /// the shell history.
     /// </summary>
-    public static readonly string MissingApiKey =
-        "API anahtarı bulunamadı. Kimlik Bilgileri Yöneticisi'ne eklemek için Komut İstemi'nde:\n" +
-        $"cmdkey /generic:{ApiKeySource.CredentialTarget} /user:{ApiKeySource.CredentialUser} /pass\n" +
-        "(ya da ayar dosyasına \"apiKey\" alanını yazın)";
+    public static string MissingApiKey(Provider provider) =>
+        $"{provider.DisplayName()} API anahtarı bulunamadı. Kimlik Bilgileri Yöneticisi'ne eklemek için Komut İstemi'nde:\n" +
+        $"{CmdkeyCommand(provider)}\n" +
+        $"(ya da ayar dosyasına \"{provider.ConfigKeyField()}\" alanını yazın)";
 
-    public static string Refused(string? category)
+    /// <summary>The command that stores <paramref name="provider"/>'s key; the installer prints the same one.</summary>
+    public static string CmdkeyCommand(Provider provider) =>
+        $"cmdkey /generic:{provider.CredentialTarget()} /user:{provider.CredentialUser()} /pass";
+
+    public static string Busy(Provider provider) =>
+        $"{provider.DisplayName()} şu an çok yoğun. Biraz sonra yeniden deneyin.";
+
+    public static string Refused(string? category, Provider provider)
     {
         var detail = category is null ? "" : $" (kategori: {category})";
-        return $"Claude bu isteği yanıtlamadı; güvenlik denetimi takıldı{detail}. Farklı bir ekranla ya da istemle deneyin.";
+        return $"{provider.DisplayName()} bu isteği yanıtlamadı; güvenlik denetimi takıldı{detail}. Farklı bir ekranla ya da istemle deneyin.";
     }
 
     public const string ConfigWarningShort = "Ayar dosyası hatalı";

@@ -1,12 +1,12 @@
 # GlanceHUD (Windows)
 
-A small Windows helper that runs in the background. Press a shortcut and it captures the main screen, sends the image to Claude, and shows the answer as text in the bottom-right corner of the screen. The background is transparent and there is no box; the text is grey and semi-transparent so it stays out of the way. The text lets clicks through to the app underneath, never takes focus, has no taskbar button, is left out of Alt+Tab, and stays above other windows. The older dark-box look can be turned on in the settings.
+A small Windows helper that runs in the background. Press a shortcut and it captures the main screen, sends the image to an AI model (Claude by default; ChatGPT or Gemini if you choose), and shows the answer as text in the bottom-right corner of the screen. The background is transparent and there is no box; the text is grey and semi-transparent so it stays out of the way. The text lets clicks through to the app underneath, never takes focus, has no taskbar button, is left out of Alt+Tab, and stays above other windows. The older dark-box look can be turned on in the settings.
 
 It is the same app as the macOS version; this folder is its Windows counterpart.
 
 | Shortcut | What it does |
 |---|---|
-| Ctrl+I | Captures the screen and asks Claude. The answer is prepared in the background and does not appear by itself |
+| Ctrl+I | Captures the screen and asks the selected provider. The answer is prepared in the background and does not appear by itself |
 | Ctrl+, | Shows or hides the answer in the bottom-right corner. Sends no new request; the last answer stays in memory |
 | Ctrl+Alt+↑ / Ctrl+Alt+↓ | Makes the text half a unit larger / smaller. The new size is saved to the settings file |
 | Ctrl+Alt+← | Resets the text to size 9 |
@@ -38,15 +38,28 @@ There is no taskbar button; a blue icon appears in the notification area (next t
 
 ### 1. API key
 
-Add your Anthropic API key to the Windows Credential Manager. In Command Prompt (the command prompts for the key, so it is not written to your command history):
+Add the key of the provider you use to the Windows Credential Manager. The default provider is Claude. In Command Prompt (the command prompts for the key, so it is not written to your command history):
 
 ```bat
 cmdkey /generic:GlanceHUD /user:anthropic-api-key /pass
 ```
 
-Or by hand: Control Panel > User Accounts > Credential Manager > Windows Credentials > "Add a generic credential". Internet or network address `GlanceHUD`, user name `anthropic-api-key`, and the key itself as the password.
+For ChatGPT or Gemini (see [Choosing a provider](#choosing-a-provider)), run that provider's command instead:
 
-The app looks for the key in this order: the `ANTHROPIC_API_KEY` environment variable → the Credential Manager → the `"apiKey"` field in the settings file. You do not need to restart the app after adding the key; it is found on the next Ctrl+I.
+```bat
+cmdkey /generic:GlanceHUD-OpenAI /user:openai-api-key /pass
+cmdkey /generic:GlanceHUD-Gemini /user:gemini-api-key /pass
+```
+
+Or by hand: Control Panel > User Accounts > Credential Manager > Windows Credentials > "Add a generic credential". Internet or network address is the entry name from the table below (`GlanceHUD` for Claude), user name is the one from the table, and the key itself is the password.
+
+The app looks only for the selected provider's key, in this order: environment variable → Credential Manager → the key field in the settings file. Each provider has its own names, so one provider's key is never sent to another company. You do not need to restart the app after adding the key; it is found on the next Ctrl+I.
+
+| Provider | Environment variable | Entry name (`/generic:`) | User name (`/user:`) | Field in the settings file |
+|---|---|---|---|---|
+| Claude | `ANTHROPIC_API_KEY` | `GlanceHUD` | `anthropic-api-key` | `apiKey` |
+| ChatGPT | `OPENAI_API_KEY` | `GlanceHUD-OpenAI` | `openai-api-key` | `openaiApiKey` |
+| Gemini | `GEMINI_API_KEY`, else `GOOGLE_API_KEY` | `GlanceHUD-Gemini` | `gemini-api-key` | `geminiApiKey` |
 
 ### 2. About the shortcuts
 
@@ -62,14 +75,47 @@ Ctrl+I works on both the I and İ keys of a Turkish Q keyboard. Ctrl+, is the co
 
 The setup script does this for you. By hand: press Win+R, type `shell:startup` and press Enter, then put a shortcut to `GlanceHUD.exe` in the Startup folder that opens (right-drag the exe > "Create shortcuts here"). Put the shortcut there, not the exe itself.
 
+## Choosing a provider
+
+The `provider` field in the settings file decides which service answers: `claude` (default), `openai` (ChatGPT) or `gemini`. `anthropic`, `chatgpt`, `gpt` and `google` are accepted too, in any letter case. An unknown value falls back to Claude.
+
+To switch provider, change this field and add that provider's key. You can edit the field by hand or have the app write it (it leaves the other settings alone and creates the file if it is missing):
+
+```bat
+"%LOCALAPPDATA%\Programs\GlanceHUD\GlanceHUD.exe" --set-provider gemini
+```
+
+The setup script does the same with its `-Provider` option (see [../windows-kurulum/README.md](../windows-kurulum/README.md)).
+
+The `model` field follows the provider: if it is empty, or clearly belongs to another provider (its name starts with `claude-` while the provider is `openai`, say), the selected provider's default model is used. So changing only `provider` works even while the file still says `"model": "claude-opus-5-5"`. A model name that matches no provider is sent as it is.
+
+| Provider | Default model | Names counted as its models |
+|---|---|---|
+| `claude` | `claude-opus-5-5` | starting with `claude-` |
+| `openai` | `gpt-6.2-astra` | starting with `gpt-`, `chatgpt-`, `codex-`, `o1`, `o3`, `o4` |
+| `gemini` | `gemini-4-carbon` | starting with `gemini-`, `gemma-` |
+
+`effort` is one scale for every provider (`low` … `max`); the app turns it into the value the selected model accepts. A level the model does not have drops to its highest one (for example `max` → `high` on Gemini 4 Carbon). If the model has no such setting, nothing is sent.
+
+| Provider | Field sent | Values |
+|---|---|---|
+| Claude | `output_config.effort` | As given |
+| ChatGPT | `reasoning.effort` | `low` … `max` as given on GPT-6 models; at most `high` on GPT-5, o3 and o4; not sent for models such as GPT-4o |
+| Gemini | `thinkingConfig.thinkingLevel` | At most `xhigh` on Gemini 4 Neon and Hydrogen, at most `high` on other Gemini 4 and Gemini 3 models; not sent for Gemini 2.5 |
+
+The system prompt and the `prompt` text are the same for every provider.
+
+Claude is the path that has been tried against the real API. ChatGPT and Gemini support was written from the providers' documentation and passes the unit tests, but has not yet been tried with a real key. If something goes wrong, the error text on screen and the live test below show where.
+
 ## Settings
 
 `%APPDATA%\GlanceHUD\config.json` (created on first launch; the notification-area menu item "Ayar dosyasını aç" opens it). Changes take effect on the next Ctrl+I, with no restart. Missing or invalid fields fall back to the default.
 
 | Field | Default | Description |
 |---|---|---|
-| `model` | `claude-opus-5-5` | Claude model to use |
-| `effort` | `low` | Thinking depth: `low`, `medium`, `high`, `xhigh`, `max`. Lower means a faster answer. Leave empty for the model's default |
+| `provider` | `claude` | The service that answers: `claude`, `openai` (ChatGPT) or `gemini`. See [Choosing a provider](#choosing-a-provider) |
+| `model` | `claude-opus-5-5` | Model to use. If empty, or another provider's model, the selected provider's default is used |
+| `effort` | `low` | Thinking depth: `low`, `medium`, `high`, `xhigh`, `max`. Lower means a faster answer. Leave empty for the model's default. Turned into the value the model accepts on each provider |
 | `prompt` | (Turkish prompt) | The question sent along with the image. The answer comes back in the language of this text |
 | `autoShow` | `false` | If `true`, answers (and errors) appear by themselves as soon as they arrive |
 | `autoHideSeconds` | `10` | Only with `autoShow` on: seconds after the answer finishes before it hides. `0` turns this off |
@@ -83,18 +129,21 @@ The setup script does this for you. By hand: press Win+R, type `shell:startup` a
 | `showBox` | `false` | If `true`, the text is shown inside a dark, semi-transparent box with the model name underneath |
 | `showMenuBarIcon` | `true` | Notification-area icon. With `false` there is no icon; quit the app with Ctrl+Alt+K |
 | `hudOnLeft` | `false` | If `true`, the text appears in the bottom-left corner. Ctrl+Alt+→ changes it too |
-| `apiKey` | — | Optional; the Credential Manager is preferred |
+| `apiKey` | — | Optional Claude key; the Credential Manager is preferred |
+| `openaiApiKey` | — | Optional ChatGPT (OpenAI) key; the Credential Manager is preferred |
+| `geminiApiKey` | — | Optional Gemini key; the Credential Manager is preferred |
 
 When saving the file from Notepad, leave the encoding on UTF-8 so that Turkish characters survive.
 
 ## Things to know
 
-- If you have chosen a capture region, only that region is sent (notification-area menu > "Yakalama bölgesini seç…"; "Tüm ekranı yakala" returns to the full screen). Otherwise every Ctrl+I sends an image of the whole main screen to the Anthropic API. Do not press it while confidential information is on screen.
+- If you have chosen a capture region, only that region is sent (notification-area menu > "Yakalama bölgesini seç…"; "Tüm ekranı yakala" returns to the full screen). Otherwise every Ctrl+I sends an image of the whole main screen to the selected provider's API. Do not press it while confidential information is on screen.
 - The region is stored in real pixels of the main screen. Choose it again after changing the resolution or the display scale; a region that no longer fits the screen is ignored and the whole screen is sent. While choosing a region, Esc or a right click cancels.
 - The text window asks Windows to leave it out of screenshots and recordings (`WDA_EXCLUDEFROMCAPTURE`). This works on Windows 10 version 2004 and later; on older versions the window can show up as a black rectangle in recordings. It also depends on the recording app: Windows' own tools and most sharing apps honour it, but some recording tools, or a phone camera, can capture it anyway.
 - Because the text lets clicks through, it cannot be scrolled. Very long answers are cut off at 70% of the screen height ("…").
 - The text always appears on the main screen, and only the main screen is captured (the one with "Make this my main display" selected under Settings > System > Display).
-- If Claude declines a request for safety reasons, the server retries automatically with another model that Anthropic suggests; if that one declines too, an explanation appears on screen.
+- If Claude declines a request for safety reasons, the server retries automatically with another model that Anthropic suggests; if that one declines too, an explanation appears on screen. ChatGPT and Gemini have no such retry; a refusal or safety block is shown directly with an explanation.
+- Requests to ChatGPT are sent with `store: false`, so OpenAI does not keep the screenshots for later retrieval.
 - The app has no console. Unexpected errors are written to `%LOCALAPPDATA%\GlanceHUD\glancehud.log`.
 
 ## Development
@@ -107,12 +156,14 @@ dotnet test tests\GlanceCore.Tests        # unit tests only
 build\GlanceHUD.exe --snapshot hud.png    # sample image (on dark and light backgrounds), opens no window
 build\GlanceHUD.exe --calibrate           # region picker only; saves the choice and exits
 build\GlanceHUD.exe --selftest report.txt # checks the Windows-only parts against the real desktop; no API request
+build\GlanceHUD.exe --set-provider openai # writes the provider to the settings file and exits (exit code 2 for an unknown name)
 
-# One request against the real API (a small generated red image, not the screen; costs less than a cent)
-$env:GLANCE_LIVE_TEST = '1'; $env:ANTHROPIC_API_KEY = '...'
+# One request per provider against the real API (a small generated red image, not the screen; costs less than a cent).
+# Only the test of a provider whose key is in the environment runs; the others are skipped.
+$env:GLANCE_LIVE_TEST = '1'; $env:ANTHROPIC_API_KEY = '...'   # or OPENAI_API_KEY / GEMINI_API_KEY
 dotnet test tests\GlanceCore.Tests --filter LiveApiTests
 ```
 
 It also builds and tests on macOS and Linux (the exe itself only runs on Windows): `./scripts/build.sh`.
 
-Layout: `src/GlanceCore` holds everything that does not need Windows (settings, request, stream parsing, state machine), with its tests under `tests/GlanceCore.Tests`; `src/GlanceHUD` holds the window, shortcuts, screen capture, notification-area icon and region picker (WPF).
+Layout: `src/GlanceCore` holds everything that does not need Windows (settings, providers, request, stream parsing, state machine), with its tests under `tests/GlanceCore.Tests`; each provider's request format and stream decoder is in its own file (`ClaudeApi.cs`, `OpenAIApi.cs`, `GeminiApi.cs`), and the shared part is in `Provider.cs` and `ApiClient.cs`; `src/GlanceHUD` holds the window, shortcuts, screen capture, notification-area icon and region picker (WPF).

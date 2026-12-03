@@ -1,81 +1,45 @@
 import Foundation
 
-/// The parts of the Messages API event stream the HUD cares about. Thinking blocks and pings are dropped.
+/// What the HUD needs from any provider's stream. Each provider's `StreamDecoder` produces these; reasoning
+/// output, pings and bookkeeping events are dropped there.
 public enum StreamEvent: Equatable, Sendable {
-    case messageStart(model: String?)
+    /// The model that is answering. A later one replaces an earlier one (Claude's server-side fallback: text
+    /// already received stays valid, the fallback model continues from it).
+    case model(String)
     case textDelta(String)
-    /// A server-side fallback took over after a safety decline. Already-received text stays valid:
-    /// the fallback model continues from it.
-    case fallback(fromModel: String?, toModel: String?)
-    case messageDelta(stopReason: String?, refusalCategory: String?)
-    case messageStop
+    /// The provider's terminal signal. A stream that ends without one is incomplete.
+    case finished(StreamFinish)
     case error(type: String, message: String)
 }
 
-public enum SSEParser {
-    /// Parses one line of the event stream. Each Anthropic event carries its whole JSON payload on a single
-    /// `data:` line (the `event:` line repeats the JSON `type`), so every other line returns nil.
-    public static func event(fromLine line: some StringProtocol) -> StreamEvent? {
+public enum StreamFinish: Equatable, Sendable {
+    case normal
+    /// Stopped at the output-token limit.
+    case truncated
+    /// A safety system declined. Partial text must not be shown.
+    case refused(category: String?)
+}
+
+/// Server-sent events framing shared by all three providers: every event carries its whole JSON payload on one
+/// `data:` line, so the other lines (`event:`, comments, blanks) carry nothing the decoders need.
+enum SSE {
+    static func data(fromLine line: some StringProtocol) -> Substring? {
         guard line.hasPrefix("data:") else { return nil }
-        let payload = line.dropFirst(5).drop(while: { $0 == " " })
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let raw = try? decoder.decode(RawEvent.self, from: Data(payload.utf8)) else { return nil }
-
-        switch raw.type {
-        case "message_start":
-            return .messageStart(model: raw.message?.model)
-        case "content_block_start":
-            switch raw.contentBlock?.type {
-            case "fallback":
-                return .fallback(fromModel: raw.contentBlock?.from?.model, toModel: raw.contentBlock?.to?.model)
-            case "text":
-                guard let text = raw.contentBlock?.text, !text.isEmpty else { return nil }
-                return .textDelta(text)
-            default:
-                return nil
-            }
-        case "content_block_delta":
-            guard raw.delta?.type == "text_delta", let text = raw.delta?.text else { return nil }
-            return .textDelta(text)
-        case "message_delta":
-            let category = raw.delta?.stopDetails?.category ?? raw.stopDetails?.category
-            return .messageDelta(stopReason: raw.delta?.stopReason, refusalCategory: category)
-        case "message_stop":
-            return .messageStop
-        case "error":
-            return .error(type: raw.error?.type ?? "unknown_error", message: raw.error?.message ?? "")
-        default:
-            return nil
-        }
+        return Substring(line.dropFirst(5).drop(while: { $0 == " " }))
     }
 
-    private struct RawEvent: Decodable {
-        struct Message: Decodable { let model: String? }
-        struct ModelRef: Decodable { let model: String? }
-        struct Block: Decodable {
-            let type: String?
-            let text: String?
-            let from: ModelRef?
-            let to: ModelRef?
-        }
-        struct StopDetails: Decodable { let category: String? }
-        struct Delta: Decodable {
-            let type: String?
-            let text: String?
-            let stopReason: String?
-            let stopDetails: StopDetails?
-        }
-        struct ErrorBody: Decodable {
-            let type: String?
-            let message: String?
-        }
-
-        let type: String
-        let message: Message?
-        let contentBlock: Block?
-        let delta: Delta?
-        let stopDetails: StopDetails?
-        let error: ErrorBody?
+    /// The payload as a JSON object, or nil (not a data line, `[DONE]`, not JSON, not an object).
+    static func object(fromLine line: some StringProtocol) -> [String: Any]? {
+        guard let payload = data(fromLine: line) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any]
     }
+}
+
+/// Lenient readers for the OpenAI and Gemini decoders: a missing or wrongly typed field is nil.
+extension Dictionary where Key == String, Value == Any {
+    func string(_ key: String) -> String? { self[key] as? String }
+    func object(_ key: String) -> [String: Any]? { self[key] as? [String: Any] }
+    func objects(_ key: String) -> [[String: Any]] { (self[key] as? [Any])?.compactMap { $0 as? [String: Any] } ?? [] }
+    /// True only for a JSON `true` (JSONSerialization would also turn the number 1 into a Bool).
+    func isTrue(_ key: String) -> Bool { (self[key] as AnyObject) === kCFBooleanTrue }
 }

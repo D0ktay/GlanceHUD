@@ -2,7 +2,8 @@ import Foundation
 import Testing
 @testable import GlanceCore
 
-/// Answers every request in-process. The scenario is picked from the `x-api-key` header so tests can run in parallel.
+/// Answers every request in-process. The scenario is picked from the API key (whichever header the provider uses)
+/// so tests can run in parallel; the reply's format from the host.
 final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     static let sseBody = """
         event: message_start
@@ -32,14 +33,23 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
 
         """
 
+    static let openAIBody = OpenAIStreamDecoderTests.normal.joined(separator: "\n") + "\n"
+    static let geminiBody = GeminiStreamDecoderTests.normal.joined(separator: "\r\n") + "\r\n"
+
     /// `stopLoading` calls for "hang" requests, which never finish on their own.
     static let hangStops = Counter()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
+    private var key: String? {
+        request.value(forHTTPHeaderField: "x-api-key")
+            ?? request.value(forHTTPHeaderField: "x-goog-api-key")
+            ?? request.value(forHTTPHeaderField: "authorization").map { String($0.dropFirst("Bearer ".count)) }
+    }
+
     override func startLoading() {
-        if request.value(forHTTPHeaderField: "x-api-key") == "hang" {
+        if key == "hang" {
             let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
                                            headerFields: ["Content-Type": "text/event-stream"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -51,10 +61,17 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let status: Int
         let body: String
-        switch request.value(forHTTPHeaderField: "x-api-key") {
+        let host = request.url?.host ?? ""
+        switch key {
         case "ok":
             status = 200
-            body = Self.sseBody
+            body = host.contains("openai") ? Self.openAIBody : host.contains("googleapis") ? Self.geminiBody : Self.sseBody
+        case "bad" where host.contains("googleapis"):
+            status = 400
+            body = #"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID"}]}}"#
+        case "bad" where host.contains("openai"):
+            status = 401
+            body = #"{"error":{"message":"Incorrect API key provided.","type":"invalid_request_error","param":null,"code":"invalid_api_key"}}"#
         case "bad":
             status = 401
             body = #"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#
@@ -69,7 +86,7 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {
-        if request.value(forHTTPHeaderField: "x-api-key") == "hang" {
+        if key == "hang" {
             Self.hangStops.increment()
         }
     }
@@ -84,16 +101,18 @@ final class Counter: @unchecked Sendable {
     func increment() { lock.withLock { count += 1 } }
 }
 
-@Suite(.timeLimit(.minutes(1))) struct ClaudeClientTests {
-    private let client: ClaudeClient = {
+@Suite(.timeLimit(.minutes(1))) struct APIClientTests {
+    private let client: APIClient = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubURLProtocol.self]
-        return ClaudeClient(session: URLSession(configuration: configuration))
+        return APIClient(session: URLSession(configuration: configuration))
     }()
 
-    private func collect(apiKey: String) async throws -> [StreamEvent] {
+    private func collect(apiKey: String, provider: Provider = .claude) async throws -> [StreamEvent] {
+        var config = AppConfig.default
+        config.provider = provider
         var events: [StreamEvent] = []
-        for try await event in client.stream(imageJPEG: Data([0xFF, 0xD8]), config: .default, apiKey: apiKey) {
+        for try await event in client.stream(imageJPEG: Data([0xFF, 0xD8]), config: config.sanitized(), apiKey: apiKey) {
             events.append(event)
         }
         return events
@@ -102,12 +121,29 @@ final class Counter: @unchecked Sendable {
     @Test func streamsParsedEvents() async throws {
         let events = try await collect(apiKey: "ok")
         #expect(events == [
-            .messageStart(model: "claude-opus-5-5"),
+            .model("claude-opus-5-5"),
             .textDelta("Merhaba"),
             .textDelta(" dünya"),
-            .messageDelta(stopReason: "end_turn", refusalCategory: nil),
-            .messageStop,
+            .finished(.normal),
         ])
+    }
+
+    @Test func eachProviderIsAskedInItsOwnFormat() async throws {
+        #expect(try await collect(apiKey: "ok", provider: .openai)
+            == [.model("gpt-6.2-astra"), .textDelta("Merhaba"), .textDelta(" dünya"), .finished(.normal)])
+        // Gemini lines end in CRLF.
+        #expect(try await collect(apiKey: "ok", provider: .gemini)
+            == [.model("gemini-4-carbon"), .textDelta("Merhaba"), .textDelta(" dünya"), .finished(.normal)])
+    }
+
+    @Test func eachProvidersErrorBodyIsRead() async {
+        await #expect(throws: GlanceError.http(status: 401, type: "invalid_request_error", message: "Incorrect API key provided.")) {
+            _ = try await collect(apiKey: "bad", provider: .openai)
+        }
+        await #expect(throws: GlanceError.http(status: 400, type: "API_KEY_INVALID",
+                                               message: "API key not valid. Please pass a valid API key.")) {
+            _ = try await collect(apiKey: "bad", provider: .gemini)
+        }
     }
 
     @Test func stoppingTheConsumerCancelsTheHTTPRequest() async throws {

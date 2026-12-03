@@ -158,9 +158,21 @@ public class HotKeyTests
     [Fact]
     public void MissingKeyTextExplainsCredentialManager()
     {
-        Assert.Contains("cmdkey /generic:GlanceHUD /user:anthropic-api-key /pass", UIText.MissingApiKey);
-        Assert.Contains("\"apiKey\"", UIText.MissingApiKey);
-        Assert.DoesNotContain("security add-generic-password", UIText.MissingApiKey);
+        var claude = UIText.MissingApiKey(Provider.Claude);
+        Assert.StartsWith("Claude API anahtarı bulunamadı.", claude);
+        Assert.Contains("cmdkey /generic:GlanceHUD /user:anthropic-api-key /pass", claude);
+        Assert.Contains("\"apiKey\"", claude);
+        Assert.DoesNotContain("security add-generic-password", claude);
+
+        var openAI = UIText.MissingApiKey(Provider.OpenAI);
+        Assert.StartsWith("ChatGPT API anahtarı bulunamadı.", openAI);
+        Assert.Contains("cmdkey /generic:GlanceHUD-OpenAI /user:openai-api-key /pass", openAI);
+        Assert.Contains("\"openaiApiKey\"", openAI);
+
+        var gemini = UIText.MissingApiKey(Provider.Gemini);
+        Assert.StartsWith("Gemini API anahtarı bulunamadı.", gemini);
+        Assert.Contains("cmdkey /generic:GlanceHUD-Gemini /user:gemini-api-key /pass", gemini);
+        Assert.Contains("\"geminiApiKey\"", gemini);
     }
 
     [Fact]
