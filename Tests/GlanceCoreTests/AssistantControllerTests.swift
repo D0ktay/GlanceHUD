@@ -69,8 +69,8 @@ final class ScriptedStreamer: ResponseStreaming, @unchecked Sendable {
     }
 
     static func answer(_ text: String) -> ScriptedStreamer {
-        ScriptedStreamer([.messageStart(model: "claude-opus-5-5"), .textDelta(text),
-                          .messageDelta(stopReason: "end_turn", refusalCategory: nil), .messageStop])
+        ScriptedStreamer([.model("claude-opus-5-5"), .textDelta(text),
+                          .finished(.normal)])
     }
 }
 
@@ -104,8 +104,7 @@ final class ManualStreamer: ResponseStreaming, @unchecked Sendable {
     func answer(_ index: Int, _ text: String) {
         let continuation = continuation(index)
         continuation.yield(.textDelta(text))
-        continuation.yield(.messageDelta(stopReason: "end_turn", refusalCategory: nil))
-        continuation.yield(.messageStop)
+        continuation.yield(.finished(.normal))
         continuation.finish()
     }
 }
@@ -388,7 +387,7 @@ final class FakeScheduler: AutoHideScheduling {
     }
 
     @Test func autoShowRevealsAnEmptyAnswer() async {
-        let streamer = ScriptedStreamer([.messageDelta(stopReason: "end_turn", refusalCategory: nil), .messageStop])
+        let streamer = ScriptedStreamer([.finished(.normal)])
         let controller = makeController(streamer: streamer, config: Self.autoShow)
         await controller.trigger().value
         #expect(display.visible)
@@ -491,7 +490,7 @@ final class FakeScheduler: AutoHideScheduling {
     // MARK: Content
 
     @Test func truncatedAnswerIsMarked() async {
-        let streamer = ScriptedStreamer([.textDelta("uzun yanıt"), .messageDelta(stopReason: "max_tokens", refusalCategory: nil), .messageStop])
+        let streamer = ScriptedStreamer([.textDelta("uzun yanıt"), .finished(.truncated)])
         let controller = makeController(streamer: streamer)
         await controller.trigger().value
         #expect(controller.content.phase == .done)
@@ -500,7 +499,7 @@ final class FakeScheduler: AutoHideScheduling {
     }
 
     @Test func refusalReplacesPartialText() async {
-        let streamer = ScriptedStreamer([.textDelta("yarım"), .messageDelta(stopReason: "refusal", refusalCategory: "cyber"), .messageStop])
+        let streamer = ScriptedStreamer([.textDelta("yarım"), .finished(.refused(category: "cyber"))])
         let controller = makeController(streamer: streamer)
         await controller.trigger().value
         #expect(controller.content.phase == .failed)

@@ -78,7 +78,8 @@ jobs:
 
   install:
     # Runs the setup script the way a person (or Claude) would on a fresh Windows: Windows PowerShell 5.1,
-    # no preinstalled SDK used (-OwnSdk), then checks what it left behind and uninstalls again.
+    # no preinstalled SDK used (-OwnSdk), then checks what it left behind, switches to another provider through
+    # the script, and uninstalls again.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,6 +111,34 @@ jobs:
         shell: cmd
         run: powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kur.ps1 -NoAutostart -NoSelfTest
 
+      - name: Switch provider through the installer
+        # The key must land in the Gemini credential, and the Claude key stored above must stay where it is.
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kur.ps1 -NoAutostart -NoSelfTest -Provider gemini -ApiKey selftest-gemini-456
+
+      - name: Check the provider switch
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $configPath = "$env:APPDATA\GlanceHUD\config.json"
+          Get-Content $configPath -Encoding UTF8
+          $config = Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($config.provider -ne 'gemini') { throw "config says provider '$($config.provider)', expected gemini" }
+          if ($null -eq $config.fontSize) { throw 'other settings were lost' }
+          Add-Type -Namespace Ci -Name Cred -MemberDefinition '[DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr credential);'
+          $credential = [IntPtr]::Zero
+          if (-not [Ci.Cred]::CredRead('GlanceHUD-Gemini', 1, 0, [ref]$credential)) { throw 'Gemini key not stored' }
+          if (-not [Ci.Cred]::CredRead('GlanceHUD', 1, 0, [ref]$credential)) { throw 'Claude key is gone' }
+          if ([Ci.Cred]::CredRead('GlanceHUD-OpenAI', 1, 0, [ref]$credential)) { throw 'an OpenAI key appeared' }
+          if (-not (Get-Process -Name GlanceHUD -ErrorAction SilentlyContinue)) { throw 'GlanceHUD is not running' }
+          # An unknown name must fail and leave the file alone.
+          $exe = "$env:LOCALAPPDATA\Programs\GlanceHUD\GlanceHUD.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList '--set-provider', 'nonsense' -Wait -PassThru
+          if ($p.ExitCode -eq 0) { throw '--set-provider accepted an unknown name' }
+          $config = Get-Content $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($config.provider -ne 'gemini') { throw 'an unknown name changed the config' }
+          Get-Content "$env:LOCALAPPDATA\GlanceHUD\glancehud.log" -ErrorAction SilentlyContinue
+
       - name: Uninstall
         shell: cmd
         run: powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kaldir.ps1 -RemoveKey -RemoveSettings
@@ -126,4 +155,6 @@ jobs:
           }
           Add-Type -Namespace Ci -Name Cred -MemberDefinition '[DllImport("advapi32.dll", EntryPoint = "CredReadW", CharSet = CharSet.Unicode)] public static extern bool CredRead(string target, uint type, uint flags, out IntPtr credential);'
           $credential = [IntPtr]::Zero
-          if ([Ci.Cred]::CredRead('GlanceHUD', 1, 0, [ref]$credential)) { throw 'API key still stored' }
+          foreach ($target in 'GlanceHUD', 'GlanceHUD-OpenAI', 'GlanceHUD-Gemini') {
+            if ([Ci.Cred]::CredRead($target, 1, 0, [ref]$credential)) { throw "API key still stored: $target" }
+          }

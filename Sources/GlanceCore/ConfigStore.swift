@@ -63,6 +63,16 @@ public struct ConfigStore: Sendable {
         try updateKeys { $0["fontSize"] = size }
     }
 
+    /// Writes only which corner the text sits in, leaving every other key untouched.
+    public func writeHUDOnLeft(_ onLeft: Bool) throws {
+        try updateKeys { $0["hudOnLeft"] = onLeft }
+    }
+
+    /// Writes only which provider answers, leaving every other key untouched.
+    public func writeProvider(_ provider: Provider) throws {
+        try updateKeys { $0["provider"] = provider.rawValue }
+    }
+
     private func updateKeys(_ change: (inout [String: Any]) -> Void) throws {
         try writeDefaultIfMissing()
         // Never start from an empty dict on a parse failure: that would wipe every other key

@@ -64,8 +64,8 @@ internal sealed class ScriptedStreamer(IReadOnlyList<StreamEvent> events, Except
 
     public static ScriptedStreamer Answer(string text) => new(
     [
-        new StreamEvent.MessageStart("claude-opus-5-5"), new StreamEvent.TextDelta(text),
-        new StreamEvent.MessageDelta("end_turn", null), new StreamEvent.MessageStop(),
+        new StreamEvent.Model("claude-opus-5-5"), new StreamEvent.TextDelta(text),
+        new StreamEvent.Finished(new StreamFinish.Normal()),
     ]);
 }
 
@@ -121,8 +121,7 @@ internal sealed class ManualStreamer : IResponseStreaming
     {
         var writer = Writer(index);
         writer.TryWrite(new StreamEvent.TextDelta(text));
-        writer.TryWrite(new StreamEvent.MessageDelta("end_turn", null));
-        writer.TryWrite(new StreamEvent.MessageStop());
+        writer.TryWrite(new StreamEvent.Finished(new StreamFinish.Normal()));
         writer.TryComplete();
     }
 }
@@ -450,7 +449,7 @@ public class AssistantControllerTests
     [Fact]
     public void AutoShowRevealsAnEmptyAnswer() => Within(context =>
     {
-        var streamer = new ScriptedStreamer([new StreamEvent.MessageDelta("end_turn", null), new StreamEvent.MessageStop()]);
+        var streamer = new ScriptedStreamer([new StreamEvent.Finished(new StreamFinish.Normal())]);
         var controller = MakeController(streamer, config: AutoShow);
         Await(context, controller.Trigger());
         Assert.True(_display.Visible);
@@ -568,7 +567,7 @@ public class AssistantControllerTests
     [Fact]
     public void TruncatedAnswerIsMarked() => Within(context =>
     {
-        var streamer = new ScriptedStreamer([new StreamEvent.TextDelta("uzun yanıt"), new StreamEvent.MessageDelta("max_tokens", null), new StreamEvent.MessageStop()]);
+        var streamer = new ScriptedStreamer([new StreamEvent.TextDelta("uzun yanıt"), new StreamEvent.Finished(new StreamFinish.Truncated())]);
         var controller = MakeController(streamer);
         Await(context, controller.Trigger());
         Assert.Equal(HudPhase.Done, controller.Content.Phase);
@@ -579,7 +578,7 @@ public class AssistantControllerTests
     [Fact]
     public void RefusalReplacesPartialText() => Within(context =>
     {
-        var streamer = new ScriptedStreamer([new StreamEvent.TextDelta("yarım"), new StreamEvent.MessageDelta("refusal", "cyber"), new StreamEvent.MessageStop()]);
+        var streamer = new ScriptedStreamer([new StreamEvent.TextDelta("yarım"), new StreamEvent.Finished(new StreamFinish.Refused("cyber"))]);
         var controller = MakeController(streamer);
         Await(context, controller.Trigger());
         Assert.Equal(HudPhase.Failed, controller.Content.Phase);

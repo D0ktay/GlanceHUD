@@ -158,7 +158,8 @@ final class HUDWindowController: HUDDisplaying {
         // transparent background the unused width is invisible anyway.
         let frame = HUDLayout.frame(
             size: CGSize(width: windowWidth, height: bodyHeight + chrome),
-            visibleFrame: screen.visibleFrame
+            visibleFrame: screen.visibleFrame,
+            left: config.hudOnLeft
         )
         panel.hasShadow = boxed
         panel.setFrame(frame, display: false)

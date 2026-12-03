@@ -19,9 +19,6 @@ public static class ClaudeApi
     /// </summary>
     public const string FallbackBeta = "server-side-fallback-2026-07-01";
 
-    /// <summary>The Swift request's <c>timeoutInterval</c>: the longest wait for the response or for more of it.</summary>
-    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(120);
-
     public const string SystemPrompt =
         "You are a screen assistant. The user pressed a hotkey to send you a screenshot of their main display, " +
         "and your reply is shown in a small floating overlay in a monospace font that cannot be scrolled. " +
@@ -98,5 +95,134 @@ public static class ClaudeApi
         if (SupportsServerFallback(config.Model))
             request.Headers.TryAddWithoutValidation("anthropic-beta", FallbackBeta);
         return request;
+    }
+}
+
+internal sealed class ClaudeChatApi : IChatApi
+{
+    public static readonly ClaudeChatApi Instance = new();
+
+    public HttpRequestMessage MakeRequest(ReadOnlySpan<byte> imageJpeg, AppConfig config, string apiKey) =>
+        ClaudeApi.MakeRequest(imageJpeg, config, apiKey);
+
+    public IStreamDecoder NewDecoder() => new ClaudeStreamDecoder();
+}
+
+/// <summary>
+/// Reads the Messages API event stream. The stop reason arrives in <c>message_delta</c>; <c>message_stop</c> is
+/// the terminal event. A refusal counts as soon as it is announced, even if <c>message_stop</c> never follows.
+/// </summary>
+public sealed class ClaudeStreamDecoder : IStreamDecoder
+{
+    private string? _stopReason;
+    private string? _refusalCategory;
+
+    public IReadOnlyList<StreamEvent> Decode(string line)
+    {
+        if (Sse.Data(line) is not { } payload) return [];
+        RawEvent raw;
+        try
+        {
+            raw = RawEvent.Parse(payload);
+        }
+        catch (Exception e) when (e is JsonException or InvalidDataException)
+        {
+            return [];
+        }
+
+        switch (raw.Type)
+        {
+            case "message_start":
+                return raw.MessageModel is { } model ? [new StreamEvent.Model(model)] : [];
+            case "content_block_start":
+                switch (raw.BlockType)
+                {
+                    case "fallback":
+                        // A server-side fallback took over after a safety decline; the new model continues the text.
+                        return raw.BlockToModel is { } to ? [new StreamEvent.Model(to)] : [];
+                    case "text":
+                        return string.IsNullOrEmpty(raw.BlockText) ? [] : [new StreamEvent.TextDelta(raw.BlockText)];
+                    default:
+                        return [];
+                }
+            case "content_block_delta":
+                if (raw.DeltaType != "text_delta" || raw.DeltaText is null) return [];
+                return [new StreamEvent.TextDelta(raw.DeltaText)];
+            case "message_delta":
+                if (raw.DeltaStopReason is { } reason) _stopReason = reason;
+                if ((raw.DeltaStopCategory ?? raw.StopCategory) is { } category) _refusalCategory = category;
+                return _stopReason == "refusal" ? [new StreamEvent.Finished(Finish)] : [];
+            case "message_stop":
+                return [new StreamEvent.Finished(Finish)];
+            case "error":
+                return [new StreamEvent.Error(raw.ErrorType ?? "unknown_error", raw.ErrorMessage ?? "")];
+            default:
+                return [];
+        }
+    }
+
+    private StreamFinish Finish => _stopReason switch
+    {
+        "refusal" => new StreamFinish.Refused(_refusalCategory),
+        "max_tokens" => new StreamFinish.Truncated(),
+        _ => new StreamFinish.Normal(),
+    };
+
+    /// <summary>
+    /// The event fields the decoder reads. Like the Swift Decodable it mirrors, every known field is checked on
+    /// every event: a field present with the wrong JSON type makes the whole line unreadable.
+    /// Unknown fields are ignored; missing or null ones are null.
+    /// </summary>
+    private sealed record RawEvent(
+        string Type,
+        string? MessageModel,
+        string? BlockType, string? BlockText, string? BlockFromModel, string? BlockToModel,
+        string? DeltaType, string? DeltaText, string? DeltaStopReason, string? DeltaStopCategory,
+        string? StopCategory,
+        string? ErrorType, string? ErrorMessage)
+    {
+        public static RawEvent Parse(string json)
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) throw new InvalidDataException("not an object");
+            var type = Str(root, "type") ?? throw new InvalidDataException("missing type");
+
+            var message = Obj(root, "message");
+            var block = Obj(root, "content_block");
+            var delta = Obj(root, "delta");
+            var stopDetails = Obj(root, "stop_details");
+            var error = Obj(root, "error");
+            var deltaStopDetails = delta is { } d ? Obj(d, "stop_details") : null;
+
+            return new RawEvent(
+                type,
+                message is { } m ? Str(m, "model") : null,
+                block is { } b1 ? Str(b1, "type") : null,
+                block is { } b2 ? Str(b2, "text") : null,
+                block is { } b3 && Obj(b3, "from") is { } from ? Str(from, "model") : null,
+                block is { } b4 && Obj(b4, "to") is { } to ? Str(to, "model") : null,
+                delta is { } d1 ? Str(d1, "type") : null,
+                delta is { } d2 ? Str(d2, "text") : null,
+                delta is { } d3 ? Str(d3, "stop_reason") : null,
+                deltaStopDetails is { } ds ? Str(ds, "category") : null,
+                stopDetails is { } sd ? Str(sd, "category") : null,
+                error is { } e1 ? Str(e1, "type") : null,
+                error is { } e2 ? Str(e2, "message") : null);
+        }
+
+        private static JsonElement? Obj(JsonElement parent, string name)
+        {
+            if (!parent.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+            if (value.ValueKind != JsonValueKind.Object) throw new InvalidDataException($"{name} is not an object");
+            return value;
+        }
+
+        private static string? Str(JsonElement parent, string name)
+        {
+            if (!parent.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+            if (value.ValueKind != JsonValueKind.String) throw new InvalidDataException($"{name} is not a string");
+            return value.GetString();
+        }
     }
 }

@@ -89,3 +89,90 @@ struct MessagesBody: Encodable {
     let fallbacks: String?
     let messages: [Message]
 }
+
+extension ClaudeAPI: ChatAPI {
+    public static func makeDecoder() -> any StreamDecoder { ClaudeStreamDecoder() }
+}
+
+/// Reads the Messages API event stream. The stop reason arrives in `message_delta`; `message_stop` is the
+/// terminal event. A refusal counts as soon as it is announced, even if `message_stop` never follows.
+public struct ClaudeStreamDecoder: StreamDecoder {
+    private var stopReason: String?
+    private var refusalCategory: String?
+
+    public init() {}
+
+    public mutating func events(fromLine line: String) -> [StreamEvent] {
+        guard let payload = SSE.data(fromLine: line) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let raw = try? decoder.decode(RawEvent.self, from: Data(payload.utf8)) else { return [] }
+
+        switch raw.type {
+        case "message_start":
+            return raw.message?.model.map { [.model($0)] } ?? []
+        case "content_block_start":
+            switch raw.contentBlock?.type {
+            case "fallback":
+                // A server-side fallback took over after a safety decline; the new model continues the text.
+                return raw.contentBlock?.to?.model.map { [.model($0)] } ?? []
+            case "text":
+                guard let text = raw.contentBlock?.text, !text.isEmpty else { return [] }
+                return [.textDelta(text)]
+            default:
+                return []
+            }
+        case "content_block_delta":
+            guard raw.delta?.type == "text_delta", let text = raw.delta?.text else { return [] }
+            return [.textDelta(text)]
+        case "message_delta":
+            if let reason = raw.delta?.stopReason { stopReason = reason }
+            if let category = raw.delta?.stopDetails?.category ?? raw.stopDetails?.category { refusalCategory = category }
+            return stopReason == "refusal" ? [.finished(finish)] : []
+        case "message_stop":
+            return [.finished(finish)]
+        case "error":
+            return [.error(type: raw.error?.type ?? "unknown_error", message: raw.error?.message ?? "")]
+        default:
+            return []
+        }
+    }
+
+    private var finish: StreamFinish {
+        switch stopReason {
+        case "refusal": return .refused(category: refusalCategory)
+        case "max_tokens": return .truncated
+        default: return .normal
+        }
+    }
+
+    /// Strict like any Decodable: a known field with the wrong JSON type makes the whole line unreadable.
+    private struct RawEvent: Decodable {
+        struct Message: Decodable { let model: String? }
+        struct ModelRef: Decodable { let model: String? }
+        struct Block: Decodable {
+            let type: String?
+            let text: String?
+            let from: ModelRef?
+            let to: ModelRef?
+        }
+        struct StopDetails: Decodable { let category: String? }
+        struct Delta: Decodable {
+            let type: String?
+            let text: String?
+            let stopReason: String?
+            let stopDetails: StopDetails?
+        }
+        struct ErrorBody: Decodable {
+            let type: String?
+            let message: String?
+        }
+
+        let type: String
+        let message: Message?
+        let contentBlock: Block?
+        let delta: Delta?
+        let stopDetails: StopDetails?
+        let error: ErrorBody?
+    }
+}

@@ -57,6 +57,12 @@ public struct HotKeySpec: Equatable, Sendable {
         cocoaModifiers: controlFlag | optionFlag, label: "⌃⌥←"
     )
 
+    /// ⌃⌥→: move the answer text between the bottom-right and bottom-left corners.
+    public static let cornerToggle = HotKeySpec(
+        keyCode: UInt32(kVK_RightArrow), carbonModifiers: UInt32(controlKey | optionKey),
+        cocoaModifiers: controlFlag | optionFlag, label: "⌃⌥→"
+    )
+
     /// ⌃⌥K: quit the app.
     public static let quit = HotKeySpec(
         keyCode: UInt32(kVK_ANSI_K), carbonModifiers: UInt32(controlKey | optionKey),
@@ -64,7 +70,7 @@ public struct HotKeySpec: Equatable, Sendable {
     )
 
     public static let all: [HotKeySpec] = [
-        .trigger, .triggerAlternate, .toggle, .fontLarger, .fontSmaller, .fontReset, .quit,
+        .trigger, .triggerAlternate, .toggle, .fontLarger, .fontSmaller, .fontReset, .cornerToggle, .quit,
     ]
 }
 

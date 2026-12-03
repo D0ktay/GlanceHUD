@@ -40,7 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let hud = HUDWindowController(style: { [unowned self] in self.config })
         let controller = AssistantController(
             capturer: ScreenCapturer(),
-            streamer: ClaudeClient(),
+            streamer: APIClient(),
             display: hud,
             scheduler: TaskScheduler(),
             settings: { [unowned self] in self.reloadSettings() }
@@ -64,11 +64,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let status = hotKeys.register(spec) { [weak self] in self?.changeFontSize(newSize) }
             if status != noErr { problems.append(UIText.hotKeyFailed(label: spec.label, status: status)) }
         }
+        let cornerStatus = hotKeys.register(.cornerToggle) { [weak self] in self?.toggleCorner() }
+        if cornerStatus != noErr { problems.append(UIText.hotKeyFailed(label: HotKeySpec.cornerToggle.label, status: cornerStatus)) }
         let quitStatus = hotKeys.register(.quit) { NSApp.terminate(nil) }
         if quitStatus != noErr { problems.append(UIText.hotKeyFailed(label: HotKeySpec.quit.label, status: quitStatus)) }
         problems += shortcutConflicts()
 
-        if reloadSettings().apiKey == nil { problems.append(UIText.missingAPIKey) }
+        if reloadSettings().apiKey == nil { problems.append(UIText.missingAPIKey(config.provider)) }
 
         if config.showMenuBarIcon {
             statusMenu = StatusMenu(actions: .init(
@@ -92,8 +94,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let loaded = store.load()
         config = loaded.config
         let key = APIKeySource.resolve(
+            for: config.provider,
             environment: ProcessInfo.processInfo.environment,
-            keychain: APIKeySource.readKeychain,
+            keychain: APIKeySource.readKeychain(account:),
             config: config
         )
         return .init(config: config, apiKey: key, warning: loaded.warning)
@@ -108,6 +111,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try store.writeFontSize(next)
         } catch {
             log.error("Could not save font size: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        config = store.load().config
+        hud?.restyle()
+    }
+
+    /// ⌃⌥→: moves the text to the other bottom corner, saves the choice and redraws the HUD if it is up.
+    private func toggleCorner() {
+        let onLeft = !store.load().config.hudOnLeft
+        do {
+            try store.writeHUDOnLeft(onLeft)
+        } catch {
+            log.error("Could not save HUD corner: \(error.localizedDescription, privacy: .public)")
             return
         }
         config = store.load().config

@@ -56,6 +56,26 @@ import Testing
         #expect(frame.height == 810)
     }
 
+    @Test func canSitInBottomLeftCorner() {
+        let frame = HUDLayout.frame(size: CGSize(width: 480, height: 120), visibleFrame: visible, left: true)
+        #expect(frame == CGRect(x: 20, y: 25 + 20, width: 480, height: 120))
+        let secondary = CGRect(x: -1920, y: 80, width: 1920, height: 1000)
+        #expect(HUDLayout.frame(size: CGSize(width: 400, height: 100), visibleFrame: secondary, left: true).minX == -1900)
+    }
+
+    @Test func cornerChoiceDefaultsToRightAndIsSaved() throws {
+        #expect(AppConfig.default.hudOnLeft == false)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ConfigStore(fileURL: dir.appendingPathComponent("config.json"))
+        try store.writeFontSize(7.5)
+        try store.writeHUDOnLeft(true)
+        #expect(store.load().config.hudOnLeft == true)
+        #expect(store.load().config.fontSize == 7.5)
+        try store.writeHUDOnLeft(false)
+        #expect(store.load().config.hudOnLeft == false)
+    }
+
     @Test func bodyHeightIsCappedButNeverTiny() {
         #expect(HUDLayout.maxBodyHeight(visibleHeight: 1000, chrome: 50) == 650)
         #expect(HUDLayout.maxBodyHeight(visibleHeight: 10, chrome: 50) == 40)
@@ -95,7 +115,12 @@ import Testing
         #expect(HotKeySpec.quit.carbonModifiers == UInt32(controlKey | optionKey))
         #expect(HotKeySpec.quit.cocoaModifiers == 786_432)
         #expect(HotKeySpec.quit.label == "⌃⌥K")
-        #expect(HotKeySpec.all == [.trigger, .triggerAlternate, .toggle, .fontLarger, .fontSmaller, .fontReset, .quit])
+        #expect(HotKeySpec.cornerToggle.keyCode == UInt32(kVK_RightArrow))
+        #expect(HotKeySpec.cornerToggle.cocoaModifiers == 786_432)
+        #expect(HotKeySpec.cornerToggle.label == "⌃⌥→")
+        #expect(HotKeySpec.all == [
+            .trigger, .triggerAlternate, .toggle, .fontLarger, .fontSmaller, .fontReset, .cornerToggle, .quit,
+        ])
         #expect(HotKeySpec.toggle.keyCode == 42)
         #expect(HotKeySpec.toggle.carbonModifiers == UInt32(controlKey))
         #expect(HotKeySpec.toggle.cocoaModifiers == 262_144)

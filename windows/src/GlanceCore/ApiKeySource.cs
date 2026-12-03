@@ -3,23 +3,23 @@ using System.Text;
 namespace GlanceCore;
 
 /// <summary>
-/// Finds the Anthropic API key: environment first (handy for terminal runs), then Windows Credential Manager,
-/// then the config file. The Credential Manager read itself lives in the app (it is a Win32 call); Core only
-/// orders the sources and decodes the stored bytes.
+/// Finds the active provider's API key: environment first (handy for terminal runs), then Windows Credential
+/// Manager, then the config file. Each provider has its own variables, credential target and config field, so a
+/// key is never sent to another company. The Credential Manager read itself lives in the app (it is a Win32 call);
+/// Core only orders the sources and decodes the stored bytes.
 /// </summary>
 public static class ApiKeySource
 {
-    public const string EnvironmentVariable = "ANTHROPIC_API_KEY";
-    /// <summary>Generic credential target name, as in <c>cmdkey /generic:GlanceHUD</c>.</summary>
-    public const string CredentialTarget = "GlanceHUD";
-    /// <summary>The user name the README suggests; only informative, the lookup is by target name.</summary>
-    public const string CredentialUser = "anthropic-api-key";
-
-    public static string? Resolve(Func<string, string?> environment, Func<string?> credentialStore, AppConfig config)
+    /// <param name="credentialStore">Reads the generic credential with the given target name.</param>
+    public static string? Resolve(Provider provider, Func<string, string?> environment,
+        Func<string, string?> credentialStore, AppConfig config)
     {
-        if (Trimmed(environment(EnvironmentVariable)) is { Length: > 0 } fromEnvironment) return fromEnvironment;
-        if (Trimmed(credentialStore()) is { Length: > 0 } fromStore) return fromStore;
-        if (Trimmed(config.ApiKey) is { Length: > 0 } fromFile) return fromFile;
+        foreach (var variable in provider.EnvironmentVariables())
+        {
+            if (Trimmed(environment(variable)) is { Length: > 0 } fromEnvironment) return fromEnvironment;
+        }
+        if (Trimmed(credentialStore(provider.CredentialTarget())) is { Length: > 0 } fromStore) return fromStore;
+        if (Trimmed(provider.ConfigKey(config)) is { Length: > 0 } fromFile) return fromFile;
         return null;
     }
 

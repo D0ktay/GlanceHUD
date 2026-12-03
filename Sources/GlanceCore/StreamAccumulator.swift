@@ -2,10 +2,10 @@ import Foundation
 
 public enum StreamOutcome: Equatable, Sendable {
     case completed(text: String, truncated: Bool)
-    /// The safety classifiers declined (after any server-side fallback). Partial text must not be shown.
+    /// A safety system declined (after any server-side fallback). Partial text must not be shown.
     case refused(category: String?)
     case failed(GlanceError, partialText: String)
-    /// The connection ended without `message_stop`.
+    /// The connection ended without the provider's terminal event.
     case incomplete(partialText: String)
 }
 
@@ -13,26 +13,21 @@ public enum StreamOutcome: Equatable, Sendable {
 public struct StreamAccumulator: Sendable {
     public private(set) var text = ""
     public private(set) var model: String?
-    private var stopReason: String?
-    private var refusalCategory: String?
+    private var finish: StreamFinish?
     private var streamError: GlanceError?
-    private var sawMessageStop = false
 
     public init() {}
 
     public mutating func apply(_ event: StreamEvent) {
         switch event {
-        case .messageStart(let model):
-            if let model { self.model = model }
+        case .model(let name):
+            model = name
         case .textDelta(let delta):
             text += delta
-        case .fallback(_, let toModel):
-            if let toModel { model = toModel }
-        case .messageDelta(let reason, let category):
-            if let reason { stopReason = reason }
-            if let category { refusalCategory = category }
-        case .messageStop:
-            sawMessageStop = true
+        case .finished(let newFinish):
+            // A refusal is final; a later terminal event does not turn it back into an answer.
+            if case .refused = finish { return }
+            finish = newFinish
         case .error(let type, let message):
             streamError = .stream(type: type, message: message)
         }
@@ -40,8 +35,11 @@ public struct StreamAccumulator: Sendable {
 
     public var outcome: StreamOutcome {
         if let streamError { return .failed(streamError, partialText: text) }
-        if stopReason == "refusal" { return .refused(category: refusalCategory) }
-        guard sawMessageStop else { return .incomplete(partialText: text) }
-        return .completed(text: text.trimmed, truncated: stopReason == "max_tokens")
+        switch finish {
+        case .refused(let category): return .refused(category: category)
+        case nil: return .incomplete(partialText: text)
+        case .normal: return .completed(text: text.trimmed, truncated: false)
+        case .truncated: return .completed(text: text.trimmed, truncated: true)
+        }
     }
 }

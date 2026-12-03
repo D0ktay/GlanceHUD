@@ -3,6 +3,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using GlanceCore;
 
 namespace GlanceHUD;
 
@@ -32,6 +33,11 @@ internal static class Program
         var snapshot = Array.IndexOf(args, "--snapshot");
         if (snapshot >= 0 && snapshot + 1 < args.Length)
             return Snapshot.Write(args[snapshot + 1]) ? 0 : 1;
+
+        // `GlanceHUD --set-provider gemini` writes the provider into the config file and exits (used by the installer).
+        var setProvider = Array.IndexOf(args, "--set-provider");
+        if (setProvider >= 0)
+            return SetProvider(setProvider + 1 < args.Length ? args[setProvider + 1] : null);
 
         // `GlanceHUD --selftest report.txt` checks the Windows-only parts against the real desktop and exits.
         var selfTest = Array.IndexOf(args, "--selftest");
@@ -83,6 +89,31 @@ internal static class Program
                 instance.ReleaseMutex();
                 instance.Dispose();
             }
+        }
+    }
+
+    /// <summary>
+    /// Writes <c>provider</c> into the config file through <see cref="ConfigStore"/> (creating the file if missing,
+    /// keeping every other key). 0 on success, 2 for a missing or unknown name, 1 if the file could not be written.
+    /// It may run next to the main instance, which reads the file again on every request.
+    /// </summary>
+    private static int SetProvider(string? name)
+    {
+        if (ProviderInfo.Parse(name) is not { } provider)
+        {
+            Log.Error($"--set-provider: unknown provider \"{name}\" (expected claude, openai or gemini)");
+            return 2;
+        }
+        try
+        {
+            new ConfigStore(ConfigStore.DefaultPath).WriteProvider(provider);
+            Log.Info($"Provider set to {provider.Id()}");
+            return 0;
+        }
+        catch (Exception e)
+        {
+            Log.Error("--set-provider: could not write the config file", e);
+            return 1;
         }
     }
 }

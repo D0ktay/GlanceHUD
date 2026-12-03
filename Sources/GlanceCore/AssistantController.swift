@@ -43,7 +43,7 @@ public struct HUDContent: Equatable, Sendable {
 
 /// Owns the HUD state: what text is held in memory, whether the window is up, and the auto-hide timer.
 ///
-/// - `trigger()` hides whatever is on screen, captures the screen and streams Claude's answer into memory.
+/// - `trigger()` hides whatever is on screen, captures the screen and streams the provider's answer into memory.
 ///   By default nothing appears by itself, not even errors: the user calls the HUD up with ⌃,. With
 ///   `autoShow` the HUD appears with the first words of the answer (or with an error) and auto-hides when done.
 /// - `toggleVisibility()` only shows or hides the window; it never starts a request or clears the text.
@@ -114,7 +114,8 @@ public final class AssistantController {
         guard let apiKey = current.apiKey else {
             isRequestRunning = false
             revealsWhenAnswerStarts = false
-            update(HUDContent(phase: .failed, body: GlanceError.missingAPIKey.userMessage, footer: UIText.footerFailed))
+            update(HUDContent(phase: .failed, body: GlanceError.missingAPIKey.userMessage(for: current.config.provider),
+                              footer: UIText.footerFailed))
             if current.config.autoShow {
                 show()
                 scheduleAutoHide(after: autoHideSeconds)
@@ -177,29 +178,31 @@ public final class AssistantController {
                 }
             }
             guard id == generation else { return }
-            finish(accumulator.outcome, model: accumulator.model ?? config.model)
+            finish(accumulator.outcome, model: accumulator.model ?? config.model, provider: config.provider)
         } catch {
             // A superseded request was cancelled on purpose; a cancellation of the current one was not.
             guard id == generation else { return }
             let message = error is CancellationError
                 ? UIText.incomplete
-                : (error as? GlanceError)?.userMessage ?? error.localizedDescription
+                : (error as? GlanceError)?.userMessage(for: config.provider) ?? error.localizedDescription
             // Keep whatever text already arrived, as the incomplete-stream path does.
             update(HUDContent(phase: .failed, body: Self.join(accumulator.text, message), footer: UIText.footerFailed))
             endRequest()
         }
     }
 
-    private func finish(_ outcome: StreamOutcome, model: String) {
+    private func finish(_ outcome: StreamOutcome, model: String, provider: Provider) {
         switch outcome {
         case .completed(let text, let truncated):
             var body = text.isEmpty ? UIText.emptyAnswer : text
             if truncated { body += "\n" + UIText.truncatedNote }
             update(HUDContent(phase: .done, body: body, footer: UIText.footerDone(model: model)))
         case .refused(let category):
-            update(HUDContent(phase: .failed, body: UIText.refused(category: category), footer: UIText.footerFailed))
+            update(HUDContent(phase: .failed, body: UIText.refused(category: category, provider: provider),
+                              footer: UIText.footerFailed))
         case .failed(let error, let partialText):
-            update(HUDContent(phase: .failed, body: Self.join(partialText, error.userMessage), footer: UIText.footerFailed))
+            update(HUDContent(phase: .failed, body: Self.join(partialText, error.userMessage(for: provider)),
+                              footer: UIText.footerFailed))
         case .incomplete(let partialText):
             update(HUDContent(phase: .failed, body: Self.join(partialText, UIText.incomplete), footer: UIText.footerFailed))
         }

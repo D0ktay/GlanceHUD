@@ -15,11 +15,16 @@ public interface IResponseStreaming
 }
 
 /// <summary>
-/// Streams a Messages API response over HttpClient. Errors come out as <see cref="GlanceException"/>;
-/// a cancellation by the consumer comes out as <see cref="OperationCanceledException"/>.
+/// Streams the answer from the provider named in <c>config.Provider</c> over HttpClient. The provider's
+/// <see cref="IChatApi"/> builds the request and decodes the stream; this type only moves bytes and turns failures
+/// into <see cref="GlanceException"/>s. A cancellation by the consumer comes out as
+/// <see cref="OperationCanceledException"/>.
 /// </summary>
-public sealed class ClaudeClient : IResponseStreaming
+public sealed class ApiClient : IResponseStreaming
 {
+    /// <summary>The Swift request's <c>timeoutInterval</c>: the longest wait for the response or for more of it.</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(120);
+
     /// <summary>Error bodies are read up to this size for the message.</summary>
     internal const int MaxErrorBodyBytes = 65_536;
 
@@ -40,10 +45,10 @@ public sealed class ClaudeClient : IResponseStreaming
     /// Longest wait for the response headers, and then for each further line of the stream — the meaning of
     /// URLRequest.timeoutInterval (120 s) in the Mac app. A stream that stalls for that long fails as timed out.
     /// </param>
-    public ClaudeClient(HttpClient? httpClient = null, TimeSpan? timeout = null)
+    public ApiClient(HttpClient? httpClient = null, TimeSpan? timeout = null)
     {
         _http = httpClient ?? SharedClient;
-        _timeout = timeout ?? ClaudeApi.Timeout;
+        _timeout = timeout ?? DefaultTimeout;
     }
 
     public IAsyncEnumerable<StreamEvent> StreamAsync(byte[] imageJpeg, AppConfig config, string apiKey,
@@ -55,7 +60,8 @@ public sealed class ClaudeClient : IResponseStreaming
     {
         // Linked to the consumer's token and re-armed before each wait, so it fires only on silence.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        using var request = ClaudeApi.MakeRequest(imageJpeg, config, apiKey);
+        var api = config.Provider.Api();
+        using var request = api.MakeRequest(imageJpeg, config, apiKey);
 
         HttpResponseMessage response;
         try
@@ -78,7 +84,7 @@ public sealed class ClaudeClient : IResponseStreaming
                 if (status != 200)
                 {
                     var body = await ReadPrefixAsync(response, MaxErrorBodyBytes, deadline.Token).ConfigureAwait(false);
-                    throw new GlanceException(GlanceError.FromHttp(status, body));
+                    throw new GlanceException(GlanceError.FromHttp(status, body), config.Provider);
                 }
                 var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);
                 reader = new StreamReader(stream, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
@@ -88,6 +94,7 @@ public sealed class ClaudeClient : IResponseStreaming
                 throw Translate(e, cancellationToken, deadline);
             }
 
+            var decoder = api.NewDecoder();
             using (reader)
             {
                 while (true)
@@ -106,7 +113,7 @@ public sealed class ClaudeClient : IResponseStreaming
                     }
 
                     if (line is null) yield break;
-                    if (SseParser.EventFromLine(line) is { } streamEvent) yield return streamEvent;
+                    foreach (var streamEvent in decoder.Decode(line)) yield return streamEvent;
                 }
             }
         }

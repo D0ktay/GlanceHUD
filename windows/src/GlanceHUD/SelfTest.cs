@@ -137,12 +137,22 @@ internal static class SelfTest
             }
 
             // --- Credential Manager ---
-            var key = CredentialStore.ReadApiKey();
+            // The Claude credential ("GlanceHUD") is the one CI stores and compares; the others are reported.
+            var key = CredentialStore.ReadApiKey(Provider.Claude.CredentialTarget());
             var expectedKey = Environment.GetEnvironmentVariable("GLANCE_SELFTEST_EXPECT_KEY");
             if (string.IsNullOrEmpty(expectedKey))
                 Note("credential", key is null ? "no GlanceHUD credential stored" : $"found, {key.Length} characters");
             else
                 Check("credential", key == expectedKey, key is null ? "not found" : $"read {key.Length} characters");
+            var stored = new List<string>();
+            foreach (var provider in ProviderInfo.All)
+            {
+                if (CredentialStore.ReadApiKey(provider.CredentialTarget()) is { Length: > 0 })
+                    stored.Add($"{provider.Id()} ({provider.CredentialTarget()})");
+            }
+            Note("stored keys", stored.Count == 0 ? "none" : string.Join(", ", stored));
+            var active = new ConfigStore(ConfigStore.DefaultPath).Load().Config.Provider;
+            Note("active provider", $"{active.Id()} (from the config file; key in {active.CredentialTarget()})");
 
             // --- Tray icon ---
             using (new TrayIcon(new TrayIcon.Actions(Nothing, Nothing, Nothing, Nothing, Nothing, Nothing)))
