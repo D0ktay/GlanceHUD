@@ -1,6 +1,6 @@
 # GlanceHUD
 
-A small macOS helper that runs in the background. Press a shortcut and it captures the main screen, sends the image to Claude, and shows the answer as text in the bottom-right corner of the screen. The background is transparent and there is no box; the text is grey and semi-transparent so it stays out of the way. The text lets clicks through to the app underneath, never takes focus, and appears on every desktop and above full-screen apps. The older dark-box look can be turned on in the settings.
+A small helper that runs in the background, for **macOS and Windows**. Press a shortcut and it captures the main screen, sends the image to Claude, and shows the answer as text in the bottom-right corner of the screen. The background is transparent and there is no box; the text is grey and semi-transparent so it stays out of the way. The text lets clicks through to the app underneath, never takes focus, and appears on every desktop and above full-screen apps. The older dark-box look can be turned on in the settings.
 
 | Shortcut | What it does |
 |---|---|
@@ -14,9 +14,16 @@ Nothing appears on screen by itself, errors included. Pressing ⌃I clears the t
 
 The interface text and the default prompt are in Turkish. The answer comes back in the language of the prompt, so set `prompt` in the settings file to use another language.
 
-There is also a Windows version: see [windows/README.md](windows/README.md), or [windows-kurulum/README.md](windows-kurulum/README.md) for a one-command install. The rest of this page is about macOS.
+## Which version?
 
-## Install
+| System | Install |
+|---|---|
+| **Windows** | One command from the repository root: `powershell -NoProfile -ExecutionPolicy Bypass -File windows-kurulum\kur.ps1`. Guide: [windows-kurulum/README.md](windows-kurulum/README.md). Shortcuts and settings: [windows/README.md](windows/README.md) |
+| **macOS** | The "Install on macOS" section below |
+
+The shortcuts are the same on Windows, with Ctrl for ⌃ and Alt for ⌥. The rest of this page is about the macOS version.
+
+## Install on macOS
 
 Requires macOS 14 or later and a Swift 6 toolchain (Xcode 16 or the matching command line tools).
 
